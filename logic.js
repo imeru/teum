@@ -153,6 +153,20 @@ function suggestScore(t,gap,opts={}){
   return {score,reason};
 }
 
+// 메모 편집기 Enter를 브라우저 기본 동작에 맡겨도 되는 '일반 문단 줄바꿈'인가(순수).
+// iOS 한글 키보드 결함 회피용(app.js mountQuillEditor 참고). 수식키·조합 중 Enter는 제외한다.
+// 목록·체크리스트 줄도 기본 동작이 항목을 복제해 이어가므로 허용하되, 빈 항목의 Enter는 Quill이 목록을 해제해야 하므로
+// 제외한다(빈 줄에는 조합 중인 음절이 없어 키보드 결함도 생기지 않는다). 제목·인용·코드 블록은 Quill 처리를 유지한다.
+// 인라인 서식(굵게 등)과 들여쓰기·정렬은 기본 동작이 블록 속성을 그대로 복제하므로 허용한다.
+function plainEnterLine(evt, formats, lineEmpty){
+  if(!evt || evt.key!=='Enter') return false;
+  if(evt.shiftKey||evt.altKey||evt.ctrlKey||evt.metaKey||evt.isComposing) return false;
+  const f=formats||{};
+  for(const k of ['header','blockquote','code-block']) if(f[k]) return false;
+  if(f.list && lineEmpty) return false;
+  return true;
+}
+
 // 자동 규칙 매칭(순수): 제목에 규칙의 키워드가 부분 문자열로 들어 있으면 그 규칙의 기본값을 얻는다.
 // kw는 쉼표로 여러 개 지정 가능(예: '논문 리뷰, Paper review, PaperReview'). 대소문자 무시(영문 자동).
 // 여러 규칙이 걸리면 '매칭된 키워드가 긴(더 구체적인)' 규칙이 필드별로 이긴다. 값이 정해진 필드만 반환(없으면 {}).

@@ -688,6 +688,23 @@
     };
     reader.readAsDataURL(file);
   }
+  // 현재 줄 서식을 읽어 iOS 기본 Enter에 맡길지 판정(판정 규칙은 logic.js plainEnterLine)
+  function iosNativeEnter(e, q){
+    let fmt={}, empty=false;
+    try{
+      const r=q.getSelection(); if(!r||r.length) return false;
+      fmt=q.getFormat(r.index, 0);
+      const [line]=q.getLine(r.index); empty=!line || line.length()<=1; // 줄 길이 1 = 줄끝 개행만
+    }catch(err){ return false; }
+    return plainEnterLine(e, fmt, empty);
+  }
+  // 기본 동작은 체크된 항목을 상태째 복제한다. Quill과 같게 새(빈) 항목은 체크 해제로 맞춘다.
+  // 줄 분할 직후의 input 이벤트에서 커서가 든 항목의 속성을 바꾸면 Quill이 속성 변경을 감지해 내용과 저장에 반영한다.
+  function uncheckClonedItem(root){
+    const s=document.getSelection(), n=s&&s.anchorNode;
+    const host=n&&(n.nodeType===1?n:n.parentElement), li=host&&host.closest('li');
+    if(li && root.contains(li) && li.getAttribute('data-list')==='checked' && !li.textContent.trim()) li.setAttribute('data-list','unchecked');
+  }
   // Quill 에디터 마운트
   function mountQuillEditor(host, m, ctx){
     const {markSaved, refreshDates}=ctx;
@@ -708,6 +725,17 @@
       const items=(e.clipboardData&&e.clipboardData.items)||[];
       for(const it of items){ if(it.type&&it.type.indexOf('image/')===0){ const f=it.getAsFile&&it.getAsFile(); if(f){ e.preventDefault(); e.stopPropagation(); quillInsertImage(q,f); return; } } }
     }, true);
+    // iOS 한글 키보드는 조합 이벤트 없이 '마지막 음절 지우기+새 음절 넣기'로 입력한다.
+    // Quill이 Enter를 preventDefault로 가로채면 키보드는 Return을 모른 채 직전 음절을 계속 조합 중으로 여겨,
+    // 다음 자모에서 새 줄까지 지우고 받침으로 붙인다(가나다⏎ㄹ → 가나다달). 문단과 목록·체크리스트 항목의 Enter를
+    // 브라우저 기본 동작에 맡겨 키보드가 Return을 직접 처리하게 한다. 빈 항목 Enter(목록 해제)는 Quill이 처리한다.
+    if(isIOS()){
+      container.addEventListener('keydown', e=>{
+        if(!iosNativeEnter(e, q)) return;
+        e.stopPropagation(); // 캡처 단계에서 끊어 q.root의 Quill 키보드 리스너에 닿지 않게 한다(기본 동작은 유지)
+      }, true);
+      q.root.addEventListener('input', e=>{ if(e.inputType==='insertParagraph') uncheckClonedItem(q.root); });
+    }
     // 초기 로드 후에 변경 추적(로드만으로 updatedAt 안 바뀌게)
     q.on('text-change', ()=>{
       m.html = (q.getSemanticHTML?q.getSemanticHTML():q.root.innerHTML);

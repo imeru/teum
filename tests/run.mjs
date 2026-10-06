@@ -1772,6 +1772,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('초기화 후 완료 버튼 비활성', $('#pomoDone').disabled);
 }
 
+// ───────────────────────── iOS 메모 Enter 판정(plainEnterLine) ─────────────────────────
+// iOS 한글 키보드는 Quill이 가로챈 Enter를 모른 채 직전 음절을 계속 조합해 새 줄을 지운다(가나다⏎ㄹ → 가나다달).
+// 일반 문단 Enter만 기본 동작에 맡기고, 블록 서식 줄과 수식키·조합 중 Enter는 Quill 처리를 유지하는지 고정한다.
+{
+  section('iOS 메모 Enter 판정');
+  const { window, getErr } = boot(baseState());
+  const p = window.plainEnterLine;
+  ck('런타임 에러 없음', !getErr());
+  ck('일반 문단 Enter → 기본 동작', p({ key:'Enter' }, {}) === true);
+  ck('서식 없음(undefined) → 기본 동작', p({ key:'Enter' }, undefined) === true);
+  ck('인라인 서식(굵게) 줄 → 기본 동작', p({ key:'Enter' }, { bold:true }) === true);
+  ck('내용 있는 체크리스트 항목 → 기본 동작', p({ key:'Enter' }, { list:'unchecked' }, false) === true);
+  ck('내용 있는 체크된 항목 → 기본 동작', p({ key:'Enter' }, { list:'checked' }, false) === true);
+  ck('내용 있는 글머리 항목 → 기본 동작', p({ key:'Enter' }, { list:'bullet' }, false) === true);
+  ck('빈 체크리스트 항목 → Quill 처리(목록 해제)', p({ key:'Enter' }, { list:'unchecked' }, true) === false);
+  ck('빈 글머리 항목 → Quill 처리(목록 해제)', p({ key:'Enter' }, { list:'bullet' }, true) === false);
+  ck('빈 일반 문단 → 기본 동작', p({ key:'Enter' }, {}, true) === true);
+  ck('제목 줄 → Quill 처리', p({ key:'Enter' }, { header:1 }) === false);
+  ck('들여쓴 항목 → 기본 동작', p({ key:'Enter' }, { list:'unchecked', indent:1 }, false) === true);
+  ck('Shift+Enter → Quill 처리', p({ key:'Enter', shiftKey:true }, {}) === false);
+  ck('조합 중 Enter → Quill 처리', p({ key:'Enter', isComposing:true }, {}) === false);
+  ck('Enter 외 키 → 해당 없음', p({ key:'a' }, {}) === false);
+  ck('이벤트 없음 → 해당 없음', p(null, {}) === false);
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {
