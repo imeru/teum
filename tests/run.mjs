@@ -10,6 +10,7 @@ const ROOT = path.join(DIR, '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 // 로드 순서대로 평가 (constants → helpers → app)
 const JS = ['constants.js', 'helpers.js', 'logic.js', 'app.js'].map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n');
+const QUILL = fs.readFileSync(path.join(ROOT, 'vendor/quill.js'), 'utf8');
 
 const pad = n => String(n).padStart(2, '0');
 const fmt = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -38,7 +39,15 @@ function boot(state, opts = {}) {
   if (opts.supabase) window.supabase = opts.supabase; // Supabase 스텁 — 세션 확인 경로(만료·거부·무응답) 검증용
   let err = null;
   window.addEventListener('error', e => { err = e.error || e.message; });
-  try { window.eval(JS); } catch (e) { err = e; }
+  try {
+    if(opts.quill){
+      // jsdom에는 레이아웃이 없다. 선택과 스크롤의 기하 API만 고정하고 실제 Quill 번들을 평가한다.
+      window.Range.prototype.getBoundingClientRect = () => new window.DOMRect(0,0,0,0);
+      window.Range.prototype.getClientRects = () => [];
+      window.eval(QUILL);
+    }
+    window.eval(JS);
+  } catch (e) { err = e; }
   const $ = s => window.document.querySelector(s);
   const $$ = s => [...window.document.querySelectorAll(s)];
   return { window, $, $$, fired, getErr: () => err };
@@ -1795,6 +1804,127 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('조합 중 Enter → Quill 처리', p({ key:'Enter', isComposing:true }, {}) === false);
   ck('Enter 외 키 → 해당 없음', p({ key:'a' }, {}) === false);
   ck('이벤트 없음 → 해당 없음', p(null, {}) === false);
+}
+
+// ───────────────────────── 메모 주소 붙여넣기 ─────────────────────────
+{
+  const fixture=()=>baseState({memos:[{id:'paste-memo',title:'주소 기록',body:'앞교체뒤',html:'<p>앞교체뒤</p>',createdAt:1,updatedAt:1}]});
+  const paste=(w,root,text,html='',items=[],files=[])=>{
+    const e=new w.Event('paste',{bubbles:true,cancelable:true});
+    Object.defineProperty(e,'clipboardData',{value:{items,files,getData:type=>type==='text/plain'?text:type==='text/html'?html:''}});
+    root.dispatchEvent(e); return e;
+  };
+  const select=(w,node,start,end=start)=>{
+    const range=w.document.createRange(); range.setStart(node,start); range.setEnd(node,end);
+    const s=w.getSelection(); s.removeAllRanges(); s.addRange(range);
+  };
+  for(const quill of [false,true]){
+    section(quill?'메모 링크 실제 Quill':'메모 링크 기본 에디터');
+    const {window:w,$,getErr}=boot(fixture(),{lastview:'memo',quill});
+    $('.memo-card-body').click();
+    const q=quill?w.Quill.find($('.memo-quill')):null;
+    const root=quill?$('.ql-editor'):$('#memoBody');
+    ck('실제 요청한 에디터로 부팅', !!root && (!quill || (q && !$('#memoBody'))));
+    const stored=()=>JSON.parse(w.localStorage.getItem('flowdo.state.v1')).memos.find(m=>m.id==='paste-memo');
+    const reset=(value='앞교체뒤',attrs)=>{
+      if(q){ q.setContents([{insert:value,attributes:attrs},{insert:'\n'}]); q.history.clear(); q.setSelection(1,2,'silent'); }
+      else { root.innerHTML='<p>'+w.esc(value)+'</p>'; select(w,root.firstChild.firstChild,1,3); }
+    };
+    const url='https://example.test/read?a=1&b=2';
+    reset();
+    let updates=0, defaults=0, atBubble=false;
+    if(q){
+      const update=q.updateContents.bind(q), defaultPaste=q.clipboard.onPaste.bind(q.clipboard);
+      q.updateContents=(...args)=>{ updates++; return update(...args); };
+      q.clipboard.onPaste=(...args)=>{ defaults++; return defaultPaste(...args); };
+    }
+    root.addEventListener('paste',e=>{ atBubble=e.defaultPrevented; });
+    const e=paste(w,root,url);
+    ck('주소 paste 기본 동작 취소', e.defaultPrevented);
+    ck('선택한 두 글자만 주소로 대체', root.textContent==='앞'+url+'뒤');
+    ck('링크 하나와 정확한 목적지', root.querySelectorAll('a').length===1 && root.querySelector('a').getAttribute('href')===url);
+    ck('링크 표시 텍스트 보존', root.querySelector('a').textContent===url);
+    ck('새 탭 링크 안전 속성', root.querySelector('a').target==='_blank' && root.querySelector('a').rel==='noopener noreferrer');
+    ck('HTML과 검색용 평문 함께 저장', stored().html.includes('<a ') && stored().body==='앞'+url+'뒤');
+    if(q){
+      ck('캡처 이후 버블에서 취소 확인, 중복 삽입 없음', atBubble && updates===1 && defaults===0);
+      ck('선택 대체 후 커서는 주소 바로 뒤', q.getSelection().index===1+url.length && q.getSelection().length===0);
+      q.history.undo(); ck('한 번 실행 취소로 원문 복원', q.getText()==='앞교체뒤\n');
+    } else {
+      const r=w.getSelection().getRangeAt(0), a=root.querySelector('a');
+      ck('Range 폴백 커서가 링크 뒤로 이동', r.collapsed && r.startContainer===a.parentNode && r.startOffset===2);
+      // execCommand 지원 브라우저에서 네이티브 삽입 경로를 택하는지도 고정한다.
+      let cmd='';
+      w.document.execCommand=(name,unused,html)=>{
+        if(name!=='insertHTML') return false; cmd=name;
+        const range=w.getSelection().getRangeAt(0), frag=range.createContextualFragment(html), last=frag.lastChild;
+        range.deleteContents(); range.insertNode(frag); range.setStartAfter(last); range.collapse(true); return true;
+      };
+      reset(); paste(w,root,url);
+      ck('네이티브 insertHTML 경로도 한 번 삽입', cmd==='insertHTML' && root.textContent==='앞'+url+'뒤' && root.querySelectorAll('a').length===1);
+      delete w.document.execCommand;
+    }
+    reset(); paste(w,root,'www.example.test/docs');
+    ck('www 주소는 HTTPS 링크', root.querySelector('a').getAttribute('href')==='https://www.example.test/docs' && root.querySelector('a').textContent==='www.example.test/docs');
+    reset(); paste(w,root,'http://example.test/docs');
+    ck('HTTP 주소도 링크', root.querySelector('a').getAttribute('href')==='http://example.test/docs');
+    reset(); paste(w,root,'  '+url+'  ');
+    ck('주변 공백은 보존하고 주소 문자만 링크', root.textContent==='앞  '+url+'  뒤' && root.querySelector('a').textContent===url);
+    const hostile='https://example.test/?q="\'><img/src=x/onerror=1>&v=2';
+    reset(); paste(w,root,hostile);
+    ck('따옴표와 꺾쇠는 표시 텍스트, HTML 실행 없음', root.querySelector('a').textContent===hostile && !root.querySelector('img,script,[onerror]'));
+    ck('특수문자 목적지는 URL 정규화값', root.querySelector('a').getAttribute('href')===new w.URL(hostile).href);
+    for(const value of ['그냥 붙여넣는 글','참고 '+url,url+'\n'+url,'javascript:alert(1)','data:text/html,<script>alert(1)</script>','https://','https://example.test@evil.test','https://example.test/\tpath']){
+      reset(); const before=root.innerHTML, n=defaults;
+      const ev=paste(w,root,value);
+      ck('비대상 기존 경로 유지: '+value.replace(/\s/g,' '), q ? defaults===n+1 && !root.querySelector('a') : !ev.defaultPrevented && root.innerHTML===before);
+    }
+    reset();
+    const rich='<p><strong>서식 있는 글</strong> <em>유지</em></p>';
+    const richEvent=paste(w,root,'서식 있는 글 유지',rich);
+    ck('일반 HTML 붙여넣기 처리 유지', q ? !!root.querySelector('strong') && !!root.querySelector('em') : !richEvent.defaultPrevented);
+    if(q){
+      reset('앞교체뒤',{bold:true,italic:true}); paste(w,root,url);
+      const f=q.getFormat(1,url.length);
+      ck('Delta.compose가 기존 굵게와 기울임 유지', f.bold===true && f.italic===true && f.link===url);
+      reset(); paste(w,root,url,'<p><strong>'+w.esc(url)+'</strong></p>');
+      ck('주소 HTML 서식 보존하면서 링크 한 번 삽입', root.querySelectorAll('a').length===1 && !!root.querySelector('strong') && q.getText()==='앞'+url+'뒤\n');
+      reset(); paste(w,root,url,'<h1>'+w.esc(url)+'</h1>');
+      ck('HTML 끝 개행 없이 문장 중간에 삽입', q.getText()==='앞'+url+'뒤\n');
+      ck('문서 끝 개행에는 링크 속성 없음', q.getContents().ops.some(op=>op.insert.includes('\n') && !op.attributes?.link));
+      reset(); paste(w,root,url,'<p><span style="font-weight: bold; font-style: italic">'+w.esc(url)+'</span></p>');
+      const spanFormat=q.getFormat(1,url.length);
+      ck('장식 span의 인라인 서식과 링크 보존', spanFormat.bold===true && spanFormat.italic===true && spanFormat.link===url && q.getText()==='앞'+url+'뒤\n');
+      reset(); paste(w,root,url,'<p>평문과 다른 HTML <strong>내용</strong></p>');
+      ck('HTML과 평문 충돌 시 단독 주소만 한 번 삽입', q.getText()==='앞'+url+'뒤\n' && root.querySelectorAll('a').length===1);
+      q.setContents([{insert:'앞교체뒤\n',attributes:{'code-block':true}}]); q.setSelection(1,2,'silent');
+      const n=defaults; paste(w,root,url);
+      ck('코드 블록은 기존 paste 유지', defaults===n+1 && !root.querySelector('a'));
+      reset(); q.disable(); const before=q.getText(); const disabled=paste(w,root,url);
+      ck('비활성 Quill에는 삽입하지 않음', !disabled.defaultPrevented && q.getText()===before); q.enable();
+    }
+    // 이미지와 주소가 공존해도 기존 이미지 처리만 실행한다. 파일 판독과 로딩만 결정적으로 대체한다.
+    reset(); let reads=0;
+    w.FileReader=class {readAsDataURL(){reads++;this.result='data:image/png;base64,AA==';this.onload();}};
+    w.Image=class {set src(value){this.onerror();}};
+    if(!q) w.document.execCommand=(name,unused,html)=>{if(name==='insertHTML'){const range=w.getSelection().getRangeAt(0);range.insertNode(range.createContextualFragment(html));return true;}return false;};
+    const file=new w.File(['image'],'paste.png',{type:'image/png'});
+    const imageEvent=paste(w,root,url,'',[{type:'image/png',getAsFile:()=>file}],[file]);
+    ck('이미지와 주소 공존 시 이미지 우선', imageEvent.defaultPrevented && reads===1 && !!root.querySelector('img') && !root.querySelector('a'));
+    if(!q) delete w.document.execCommand;
+    reset(); paste(w,root,url);
+    const savedState=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+    const again=boot(savedState,{lastview:'memo',quill}); again.$('.memo-card-body').click();
+    const restored=again.$(quill?'.ql-editor a':'#memoBody a');
+    ck('저장 후 재열기에도 링크와 안전 속성 유지', !!restored && restored.getAttribute('href')===url && restored.rel==='noopener noreferrer' && restored.target==='_blank');
+    ck('전체 paste와 재열기 런타임 에러 없음', !getErr() && !again.getErr());
+    w.close(); again.window.close();
+  }
+  section('붙여넣는 웹 주소 판정');
+  const {window:w}=boot(baseState());
+  for(const value of ['',null,'example.test','ftp://example.test','mailto:a@example.test','//example.test','https://user:pass@example.test','https://example.test\n']) ck('안전한 단독 웹 주소만: '+String(value), w.pastedWebHref(value)===null);
+  ck('대문자 HTTPS 허용과 목적지 정규화', w.pastedWebHref('HTTPS://EXAMPLE.TEST/docs')==='https://example.test/docs');
+  w.close();
 }
 
 // ───────────────────────── 결과 ─────────────────────────

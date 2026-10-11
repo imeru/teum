@@ -634,8 +634,25 @@
       syncBody();
     });
     bo.addEventListener('paste', e=>{
-      const items=(e.clipboardData&&e.clipboardData.items)||[];
+      if(e.defaultPrevented||!e.clipboardData) return;
+      const items=e.clipboardData.items||[];
       for(const it of items){ if(it.type&&it.type.indexOf('image/')===0){ const f=it.getAsFile&&it.getAsFile(); if(f){ e.preventDefault(); memoInsertImage(bo,f,syncBody); return; } } }
+      if((e.clipboardData.files||[]).length) return;
+      const text=e.clipboardData.getData('text/plain'), href=pastedWebHref(text);
+      if(!href) return;
+      const sel=document.getSelection(); if(!sel||!sel.rangeCount) return;
+      const range=sel.getRangeAt(0);
+      if(!bo.contains(range.startContainer)||!bo.contains(range.endContainer)) return;
+      const value=text.trim(), start=text.indexOf(value);
+      const html=esc(text.slice(0,start))+`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(value)}</a>`+esc(text.slice(start+value.length));
+      e.preventDefault();
+      // 네이티브 편집 명령은 실행 취소를 보존한다. 미지원 환경에서만 Range로 삽입한다.
+      if(!memoExec('insertHTML',html)){
+        const fragment=range.createContextualFragment(html), last=fragment.lastChild;
+        range.deleteContents(); range.insertNode(fragment);
+        range.setStartAfter(last); range.collapse(true); sel.removeAllRanges(); sel.addRange(range);
+      }
+      syncBody();
     });
     const keepFocus=elm=>elm.addEventListener('mousedown',ev=>{ if(elm.tagName!=='SELECT') ev.preventDefault(); });
     const fontSel=host.querySelector('#memoFont');
@@ -688,6 +705,29 @@
     };
     reader.readAsDataURL(file);
   }
+  // 단독 주소만 보강한다. convert의 서식은 유지하고 링크는 문자 구간에만 적용한다.
+  function quillPasteWebLink(q,e){
+    if(!e.clipboardData||(e.clipboardData.files||[]).length) return;
+    const text=e.clipboardData.getData('text/plain'), href=pastedWebHref(text);
+    if(!href) return;
+    const range=q.getSelection(true); if(!range) return;
+    const formats=q.getFormat(range.index);
+    if(formats['code-block']) return; // 코드의 주소는 코드 그대로 둔다.
+    const Delta=Quill.import('delta');
+    let pasted=q.clipboard.convert({html:e.clipboardData.getData('text/html'),text},formats);
+    const converted=pasted.ops.map(op=>typeof op.insert==='string'?op.insert:'\u0000').join('');
+    // HTML과 평문이 다르면 단독 주소 평문을 우선한다. 숨은 텍스트나 embed를 함께 삽입하지 않는다.
+    if(converted!==text&&converted!==text+'\n') pasted=q.clipboard.convert({html:'',text},formats);
+    // 제목 등 HTML의 끝 개행은 주소에 포함되지 않는다. 문장 중간을 뜻하지 않게 나누지 않는다.
+    else if(converted===text+'\n') pasted=pasted.slice(0,text.length);
+    const value=text.trim(), start=text.indexOf(value);
+    pasted=pasted.compose(new Delta().retain(start).retain(value.length,{link:href}));
+    const change=new Delta().retain(range.index).delete(range.length).concat(pasted);
+    e.preventDefault(); // Quill 버블 리스너가 이를 보고 반환하므로 삽입은 한 번뿐이다.
+    q.updateContents(change,'user');
+    q.setSelection(range.index+pasted.length(),0,'silent');
+    q.scrollSelectionIntoView();
+  }
   // 현재 줄 서식을 읽어 iOS 기본 Enter에 맡길지 판정(판정 규칙은 logic.js plainEnterLine)
   function iosNativeEnter(e, q){
     let fmt={}, empty=false;
@@ -722,8 +762,10 @@
     const tbMod=q.getModule('toolbar');
     if(tbMod) tbMod.addHandler('image', ()=>{ const inp=document.createElement('input'); inp.type='file'; inp.accept='image/*'; inp.onchange=()=>{ const f=inp.files&&inp.files[0]; if(f) quillInsertImage(q,f); }; inp.click(); });
     q.root.addEventListener('paste', e=>{
+      if(e.defaultPrevented||!q.isEnabled()) return;
       const items=(e.clipboardData&&e.clipboardData.items)||[];
       for(const it of items){ if(it.type&&it.type.indexOf('image/')===0){ const f=it.getAsFile&&it.getAsFile(); if(f){ e.preventDefault(); e.stopPropagation(); quillInsertImage(q,f); return; } } }
+      quillPasteWebLink(q,e);
     }, true);
     // iOS 한글 키보드는 조합 이벤트 없이 '마지막 음절 지우기+새 음절 넣기'로 입력한다.
     // Quill이 Enter를 preventDefault로 가로채면 키보드는 Return을 모른 채 직전 음절을 계속 조합 중으로 여겨,

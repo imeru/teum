@@ -4,6 +4,16 @@
 const $ = s => document.querySelector(s);
 function el(html){ const d=document.createElement('div'); d.innerHTML=html.trim(); return d.firstElementChild; }
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// 주소 하나만 붙여넣었을 때만 링크로 판정한다. 문장과 여러 줄, 제어문자는 원래 붙여넣기에 맡긴다.
+function pastedWebHref(text){
+  if(typeof text!=='string'||/[\u0000-\u001f\u007f]/.test(text)) return null;
+  const value=text.trim();
+  if(!/^(https?:\/\/|www\.)\S+$/i.test(value)) return null;
+  try{
+    const url=new URL(/^www\./i.test(value)?'https://'+value:value);
+    return /^https?:$/.test(url.protocol)&&url.hostname&&!url.username&&!url.password ? url.href : null;
+  }catch(e){ return null; }
+}
 
 // ---------- Date ----------
 function pad(n){ return String(n).padStart(2,'0'); }
