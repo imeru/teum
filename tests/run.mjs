@@ -152,6 +152,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('모달 카운트 2/3', $('#f-checklist-count').textContent === '2/3');
   $('#f-add-sub').click();
   ck('항목 추가 → 4행', $$('#f-checklist .cl-row').length === 4);
+  {
+    const w = $('#f-checklist').ownerDocument.defaultView;
+    const key = (o) => $$('#f-checklist .cl-input')[0].dispatchEvent(new w.KeyboardEvent('keydown', Object.assign({ key: 'Enter', bubbles: true }, o)));
+    key({ isComposing: true });
+    key({ keyCode: 229 });
+    ck('한글 조합 중 Enter → 행 추가 안 함', $$('#f-checklist .cl-row').length === 4);
+    key({});
+    ck('조합 끝난 Enter → 행 추가', $$('#f-checklist .cl-row').length === 5);
+  }
   $('#taskSaveBtn').click();
   const ta = JSON.parse(localStorage.getItem('flowdo.state.v1')).tasks.find(x => x.id === 'a');
   ck('빈 항목 저장 제외(3개 유지)', ta.subtasks.length === 3);

@@ -870,7 +870,7 @@
       if(!tasks.length) cards.appendChild(el(`<div class="note" style="padding:8px 2px">비어 있음</div>`));
       tasks.forEach(t=>cards.appendChild(gtdCard(t)));
       const inp=c.querySelector('input');
-      inp.addEventListener('keydown',e=>{ if(e.key==='Enter'&&inp.value.trim()){ quickAdd(inp.value.trim(), col.status); inp.value=''; renderGtdBoard(); } });
+      inp.addEventListener('keydown',e=>{ if(isEnterKey(e)&&inp.value.trim()){ quickAdd(inp.value.trim(), col.status); inp.value=''; renderGtdBoard(); } });
       // 카드 드롭 → 상태 변경
       c.addEventListener('dragover',e=>{e.preventDefault();c.classList.add('gtdb-drop');});
       c.addEventListener('dragleave',e=>{ if(e.target===c) c.classList.remove('gtdb-drop'); });
@@ -890,7 +890,7 @@
       <span class="hint">!우선순위 · @태그 · #프로젝트 · 오늘/내일</span>
     </div>`);
     const input=bar.querySelector('#quickInput');
-    input.addEventListener('keydown', e=>{ if(e.key==='Enter' && input.value.trim()){ quickAdd(input.value.trim()); input.value=''; } });
+    input.addEventListener('keydown', e=>{ if(isEnterKey(e) && input.value.trim()){ quickAdd(input.value.trim()); input.value=''; } });
     return bar;
   }
 
@@ -1039,7 +1039,7 @@
     </div>`);
     content.appendChild(wrap);
     const pq=wrap.querySelector('#poolQuick');
-    pq.addEventListener('keydown',e=>{ if(e.key==='Enter'&&pq.value.trim()){ quickAdd(pq.value.trim()); pq.value=''; renderPlan(); } });
+    pq.addEventListener('keydown',e=>{ if(isEnterKey(e)&&pq.value.trim()){ quickAdd(pq.value.trim()); pq.value=''; renderPlan(); } });
     wrap.querySelector('#addEventBtn').onclick=()=>openEvent(null,'weekly');
     wrap.querySelector('#addEventOnceBtn').onclick=()=>openEvent(null,'once');
     renderMiniCal();
@@ -1951,7 +1951,7 @@
       </div>`);
       row.querySelector('.cl-check').onclick=()=>{ st.done=!st.done; renderChecklistEditor(); };
       row.querySelector('.cl-input').addEventListener('input',e=>{ st.title=e.target.value; updateChecklistCount(); });
-      row.querySelector('.cl-input').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); addSubtask(); } });
+      row.querySelector('.cl-input').addEventListener('keydown',e=>{ if(isEnterKey(e)){ e.preventDefault(); addSubtask(); } });
       row.querySelector('.cl-del').onclick=()=>{ editSubtasks.splice(i,1); renderChecklistEditor(); };
       host.appendChild(row);
     });

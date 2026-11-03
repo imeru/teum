@@ -16,6 +16,8 @@ function pastedWebHref(text){
 }
 
 // ---------- Date ----------
+// 한글 IME 조합 중 Enter는 확정용이다. 이때 처리하면 마지막 글자가 다음 칸으로 넘어간다(Safari는 keyCode 229로만 알린다)
+function isEnterKey(e){ return e.key==='Enter' && !e.isComposing && e.keyCode!==229; }
 function pad(n){ return String(n).padStart(2,'0'); }
 function todayStr(d=new Date()){ return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; }
 function parseDS(ds){ return new Date(ds+'T00:00:00'); }
