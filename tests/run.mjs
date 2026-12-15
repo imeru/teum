@@ -1206,7 +1206,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       },
       from: () => ({
         select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }), like: () => Promise.resolve({ data: [] }) }),
-        upsert: () => Promise.resolve({ error: null }),
+        upsert: row => ({select:()=>({maybeSingle:async()=>({data:{updated_at:row.updated_at},error:null})})}),
         delete: () => ({ in: () => Promise.resolve({}) }),
       }),
       channel: () => ({ on() { return this; }, subscribe() { return this; } }),
@@ -1926,6 +1926,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const again=boot(savedState,{lastview:'memo',quill}); again.$('.memo-card-body').click();
     const restored=again.$(quill?'.ql-editor a':'#memoBody a');
     ck('저장 후 재열기에도 링크와 안전 속성 유지', !!restored && restored.getAttribute('href')===url && restored.rel==='noopener noreferrer' && restored.target==='_blank');
+    if(quill) await sleep(0); // 두 창의 MutationObserver가 문서 종료 전에 실행되도록 기다린다.
     ck('전체 paste와 재열기 런타임 에러 없음', !getErr() && !again.getErr());
     w.close(); again.window.close();
   }
@@ -1933,6 +1934,538 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const {window:w}=boot(baseState());
   for(const value of ['',null,'example.test','ftp://example.test','mailto:a@example.test','//example.test','https://user:pass@example.test','https://example.test\n']) ck('안전한 단독 웹 주소만: '+String(value), w.pastedWebHref(value)===null);
   ck('대문자 HTTPS 허용과 목적지 정규화', w.pastedWebHref('HTTPS://EXAMPLE.TEST/docs')==='https://example.test/docs');
+  w.close();
+}
+
+// ───────────────────────── 주간 다이어리 순수 로직 회귀 ─────────────────────────
+{
+  section('주간 다이어리 순수 로직');
+  const w = boot(baseState()).window;
+
+  // 주간 범위는 일요일 시작이며 월/연도 경계의 표기를 고정한다.
+  const sameMonth = w.diaryRange('2026-06-07');
+  ck('diaryRange 같은 달 일요일 시작', sameMonth.year === '2026' && sameMonth.label === '6월 7일 – 13일');
+  const crossYear = w.diaryRange('2026-12-27');
+  ck('diaryRange 연도 경계', crossYear.year === '2026 – 2027' && crossYear.label === '12월 27일 – 1월 2일');
+
+  // 마감, TOP 3, 타임박스가 동시에 해당해도 같은 할 일은 한 행만 만든다.
+  const agenda = w.diaryAgenda('2026-06-07', [
+    { id: 'e1', title: '오후 일정', start: 600 },
+    { id: 'e2', title: '종일 일정', allDay: true },
+  ], [
+    { id: 'both', title: '중복 조건', status: 'next', priority: 2, due: '2026-06-07', dueTime: '09:00', block: { date: '2026-06-07', start: 480 }, createdAt: 1 },
+    { id: 'top', title: 'TOP 항목', status: 'next', priority: 3, createdAt: 2 },
+    { id: 'other', title: '다른 날짜', status: 'next', priority: 1, due: '2026-06-08', createdAt: 3 },
+  ], ['both', 'top']);
+  ck('diaryAgenda 날짜 밖 할 일 제외', !agenda.some(row => row.task?.id === 'other'));
+  ck('diaryAgenda 중복 조건은 한 행', agenda.filter(row => row.task?.id === 'both').length === 1);
+  ck('diaryAgenda 마감/블록 겹침은 블록 시각 사용', agenda.find(row => row.task?.id === 'both')?.time === '08:00');
+  ck('diaryAgenda 종일은 최우선, 다음 분 순 정렬', agenda[0]?.title === '종일 일정' && agenda[1]?.title === '중복 조건' && agenda[2]?.title === '오후 일정');
+  ck('diaryAgenda TOP 항목은 빈 시각으로 끝에 배치', agenda.at(-1)?.task?.id === 'top' && agenda.at(-1)?.time === '');
+
+  // 좌표는 각 지면의 고정 크기에 맞추고 영역 밖 입력은 가장자리로 제한한다.
+  ck('diaryPoint 좌상단 원점', JSON.stringify(w.diaryPoint({ left: 10, top: 20, width: 100, height: 200 }, 10, 20)) === '[0,0]');
+  ck('diaryPoint 우하단 고정 크기', JSON.stringify(w.diaryPoint({ left: 10, top: 20, width: 100, height: 200 }, 110, 220)) === '[724,912]');
+  ck('diaryPoint 소수 첫째 자리 반올림', JSON.stringify(w.diaryPoint({ left: 0, top: 0, width: 3, height: 4 }, 1, 1)) === '[241.3,228]');
+  ck('diaryPoint 영역 밖 좌표 클램프', JSON.stringify(w.diaryPoint({ left: 10, top: 20, width: 100, height: 200 }, -5, 250)) === '[0,912]');
+
+  // 경로는 단일 점의 퇴화 방지와 중간점의 2차 곡선 처리를 보장한다.
+  ck('diaryPath 단일 획 점에 최소 선분 추가', w.diaryPath([[4, 8]]) === 'M4,8l.01 0');
+  ck('diaryPath 두 점은 직선', w.diaryPath([[1, 2], [5, 6]]) === 'M1,2L5,6');
+  ck('diaryPath 세 점은 중간 제어점과 중점 곡선', w.diaryPath([[0, 0], [4, 8], [8, 0]]) === 'M0,0Q4 8 6 4L8,0');
+
+  // 일기 자료는 ID별 최신 항목을 택하고 삭제 시각이 항목 변경보다 같거나 늦으면 제거한다.
+  const mergedDiary = w.mergeStates(
+    { updatedAt: 10, weeklyGoals: [{ id: 'g1', text: '옛 목표', updatedAt: 1 }, { id: 'g2', text: '유지 목표', updatedAt: 2 }], diaryNotes: [{ id: 'n1', text: '로컬 메모', updatedAt: 3 }, { id: 'n2', text: '삭제 대상', updatedAt: 4 }] },
+    { updatedAt: 20, weeklyGoals: [{ id: 'g1', text: '새 목표', updatedAt: 5 }, { id: 'g3', text: '원격 목표', updatedAt: 6 }], diaryNotes: [{ id: 'n1', text: '원격 메모', updatedAt: 7 }, { id: 'n3', text: '추가 메모', updatedAt: 8 }], deletions: { n2: 4 } }
+  );
+  ck('weeklyGoals ID 중복은 최신 updatedAt 선택', mergedDiary.weeklyGoals.find(x => x.id === 'g1')?.text === '새 목표' && mergedDiary.weeklyGoals.filter(x => x.id === 'g1').length === 1);
+  ck('weeklyGoals 양쪽 고유 항목 보존', mergedDiary.weeklyGoals.some(x => x.id === 'g2') && mergedDiary.weeklyGoals.some(x => x.id === 'g3'));
+  ck('diaryNotes 충돌 최신 항목과 양쪽 고유 항목 병합', mergedDiary.diaryNotes.find(x => x.id === 'n1')?.text === '원격 메모' && mergedDiary.diaryNotes.some(x => x.id === 'n3'));
+  ck('diaryNotes tombstone 시각과 같은 항목 제거', !mergedDiary.diaryNotes.some(x => x.id === 'n2'));
+  w.close();
+}
+
+// ───────────────────────── 주간 다이어리 UI ─────────────────────────
+{
+  section('주간 다이어리');
+  const task = { id:'wg-task', title:'기존 목표 할 일', status:'next', priority:2, due:null, tags:[], createdAt:1, updatedAt:1 };
+  const { $, $$, window:w, getErr } = boot(baseState({
+    tasks:[task], weeklyGoals:[], diaryNotes:[],
+    events:[{id:'wg-event',title:'주간 다이어리 일정',start:600,duration:60,color:'#0d9488',freq:'once',startDate:todayDS,endDate:todayDS}],
+  }), { lastview:'diary' });
+  const week = w.startOfWeekDS(todayDS);
+  ck('주간 다이어리 화면으로 시작', !!$('.diary') && $('.diary').getAttribute('aria-label')==='주간 다이어리');
+  ck('이번 주 7일 표시', $$('.diary-day').length===7);
+
+  $('.diary-add').click();
+  let popup=$('.goal-picker'), input=popup.querySelector('input');
+  input.value='기존 목표'; input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  ck('기존 할 일 검색 결과 표시', $$('.diary-choices button').some(b=>b.textContent.includes('기존 목표 할 일')));
+  $$('.diary-choices button')[0].click();
+  let saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('기존 할 일을 목표에 연결', saved.weeklyGoals.some(g=>g.taskId==='wg-task'&&g.week===week));
+  ck('목표를 연결해도 기존 마감일과 우선순위 유지',saved.tasks.some(t=>t.id==='wg-task' && t.due===null && t.priority===2));
+  $('.diary-add').click(); popup=$('.goal-picker'); input=popup.querySelector('input');
+  input.value='기존 목표 할 일'; input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  ck('이미 연결된 할 일은 검색 선택지에서 제외', !$$('.diary-choices button').length);
+  input.value='기존 목표 할 일'; popup.querySelector('.diary-new button').click();
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('동일 할 일 재추가로 중복 연결되지 않음', saved.weeklyGoals.filter(g=>g.taskId==='wg-task'&&g.week===week).length===1);
+
+  const goalCheck=$('.diary-goal .diary-check'); goalCheck.click();
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('목표 체크로 연결된 할 일 완료 처리', saved.tasks.find(t=>t.id==='wg-task').status==='done');
+  $('.diary-goal .diary-check').click();
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('체크 해제로 연결된 할 일 미완료 복원', saved.tasks.find(t=>t.id==='wg-task').status!=='done');
+  $('.diary-unlink').click();
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('목표 빼기는 연결만 해제', !saved.weeklyGoals.some(g=>g.taskId==='wg-task') && saved.tasks.some(t=>t.id==='wg-task'));
+  ck('목표 연결 해제에 실행 취소 제공', !!$('.toast-undo'));
+  $('.toast-undo').click();
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('실행 취소로 목표 연결 복원', saved.weeklyGoals.some(g=>g.taskId==='wg-task'&&g.week===week));
+
+  $('.diary-add').click(); popup=$('.goal-picker'); input=popup.querySelector('input');
+  const composingInput=input;
+  input.dispatchEvent(new w.CompositionEvent('compositionstart',{bubbles:true}));
+  input.value='새 주간 목표'; input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  ck('IME 조합 입력 요소 유지', $('.goal-picker input')===composingInput);
+  const enter=opts=>input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,...opts}));
+  enter({isComposing:true}); enter({keyCode:229});
+  ck('한글 조합 Enter와 Safari 229 모두 추가하지 않음', $('.goal-picker input')===input && $$('.diary-goal').length===1);
+  input.dispatchEvent(new w.CompositionEvent('compositionend',{bubbles:true}));
+  enter({});
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('새 목표 추가 시 할 일과 주간 연결 생성', saved.weeklyGoals.some(g=>saved.tasks.some(t=>t.id===g.taskId&&t.title==='새 주간 목표')));
+
+  const note=$('#diaryNote'); note.value='이번 주 기록'; note.dispatchEvent(new w.Event('input',{bubbles:true}));
+  saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('주간 리뷰 메모와 다이어리 분리',!saved.weekNotes[week]);
+  ck('주간 메모 저장', saved.diaryNotes.some(n=>n.id==='dn:'+week&&n.text==='이번 주 기록'));
+  $('#diaryNext').click();
+  ck('다른 주에는 이번 주 목표 없음', !$('.diary-goal'));
+  ck('주간 메모가 주별로 분리됨', $('#diaryNote').value==='');
+  $('#diaryNote').value='다음 주 기록'; $('#diaryNote').dispatchEvent(new w.Event('input',{bubbles:true}));
+  $('#diaryPrev').click();
+  ck('이전 주 이동 및 해당 주 메모 복원', !!$(`.diary-day[data-date="${week}"]`) && $('#diaryNote').value==='이번 주 기록');
+  $('#diaryMore').click();
+  $$('.diary-menu button').find(b=>b.textContent.includes('타임박스')).click();
+  ck('주간 시간표 이동 후 다이어리 화면 종료', !$('.diary') && $$('.wk-col').length===7);
+  $('.nav[data-view="diary"]').click();
+  ck('다른 화면에서 다이어리로 재진입', !!$('.diary'));
+  const eventButton=$$('.diary-entry-title').find(b=>b.textContent.includes('주간 다이어리 일정'));
+  eventButton.click();
+  ck('다이어리 일정 선택 시 이벤트 편집 모달 표시', $('#eventOverlay').classList.contains('show'));
+  $('#evCancelBtn').click();
+  ck('이벤트 모달 닫은 뒤 다이어리로 복귀', !$('#eventOverlay').classList.contains('show') && !!$('.diary'));
+  ck('주간 다이어리 UI 런타임 에러 없음', !getErr());
+  w.close();
+}
+
+// ───────────────────────── 주간 다이어리 필기 회귀 ─────────────────────────
+{
+  section('주간 다이어리 필기');
+  const { window:w, getErr } = boot(baseState({ weeklyGoals:[], diaryNotes:[] }), { lastview:'diary' });
+  // jsdom의 레이아웃과 PointerEvent를 고정해 실제 포인터 핸들러를 호출한다.
+  const rect={left:10,top:20,width:724,height:912,right:734,bottom:932};
+  [...w.document.querySelectorAll('.diary-ink')].forEach((layer,i)=>{ layer.getBoundingClientRect=()=>({...rect,left:10+724*i,right:734+724*i}); });
+  const ptr=(target,type,x,y,kind='pen',id=1)=>{
+    const e=new w.MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:kind}});
+    target.dispatchEvent(e); return e;
+  };
+  const ink=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS))||'[]');
+  const draw=(layer,id,x1,y1,x2,y2,kind='pen')=>{
+    ptr(layer,'pointerdown',x1,y1,kind,id);
+    ptr(layer,'pointermove',x2,y2,kind,id);
+    ptr(layer,'pointerup',x2,y2,kind,id);
+  };
+  const layers=[...w.document.querySelectorAll('.diary-ink')];
+  ck('좌우 페이지에 필기 레이어 각각 생성',layers.length===2);
+  ck('IndexedDB 없는 jsdom에서 필기 준비 완료',!w.document.querySelector('.diary').classList.contains('ink-error') && !![...w.document.querySelectorAll('[data-tool=pen]')][0]);
+
+  w.document.querySelector('[data-tool=pen]').click();
+  ptr(layers[0],'pointerdown',80,100,'touch',21); ptr(layers[0],'pointerup',80,100,'touch',21);
+  ck('기본 설정에서 터치 필기 입력 무시',ink().length===0 && w.document.querySelector('[data-tool=undo]').disabled);
+  ptr(layers[0],'pointerdown',80,100,'pen',22);
+  ck('필기 제스처 중 syncBusy 활성',w.syncBusy()===true);
+  ptr(layers[0],'pointermove',130,145,'pen',22); ptr(layers[0],'pointerup',130,145,'pen',22);
+  ck('펜 입력이 SVG 획과 주별 저장 데이터 생성',layers[0].querySelector('path')?.getAttribute('d')==='M70,80L120,125' && ink().length===1);
+  ck('필기 완료 후 syncBusy 해제',w.syncBusy()===false);
+  w.document.querySelector('[data-tool=undo]').click();
+  ck('실행 취소로 획 삭제',!layers[0].querySelector('path') && ink().length===0 && w.document.querySelector('[data-tool=redo]').disabled===false);
+  w.document.querySelector('[data-tool=redo]').click();
+  ck('다시 실행으로 획 복원',!!layers[0].querySelector('path') && ink().length===1);
+  w.document.querySelector('[data-tool=undo]').click(); draw(layers[1],23,884,200,914,230);
+  ck('새 획 생성 시 다시 실행 기록 제거',w.document.querySelector('[data-tool=redo]').disabled && ink().length===1 && layers[1].querySelectorAll('path').length===1);
+
+  w.document.querySelector('[data-tool=marker]').click(); draw(layers[0],24,220,240,250,270);
+  ck('형광펜 도구가 반투명 굵은 획 생성',layers[0].querySelector('path')?.getAttribute('opacity')==='0.45' && +layers[0].querySelector('path')?.getAttribute('stroke-width')>2.5);
+  w.document.querySelector('[data-tool=eraser]').click();
+  const eraseNode=layers[0].querySelector('path');
+  w.document.elementFromPoint=()=>eraseNode;
+  ptr(layers[0],'pointerdown',220,240,'pen',25); ptr(layers[0],'pointerup',220,240,'pen',25);
+  ck('지우개가 획 제거하고 취소 기록 생성',!eraseNode.isConnected && !w.document.querySelector('[data-tool=undo]').disabled);
+  w.document.querySelector('[data-tool=undo]').click();
+  ck('지우개 취소로 삭제한 획 복원',!!layers[0].querySelector('path'));
+
+  w.document.querySelector('[data-tool=sticker]').click();
+  ck('스티커 도구에서 스티커 선택 팝업 표시',!!w.document.querySelector('.diary-stickers') && w.syncBusy());
+  w.document.querySelector('.diary-stickers button').click();
+  ptr(layers[1],'pointerdown',1024,350,'pen',26); ptr(layers[1],'pointerup',1024,350,'pen',26);
+  let sticker=layers[1].querySelector('text');
+  ck('스티커 선택 후 지면에 삽입',!!sticker && ink().some(item=>item.emoji));
+  const size0=+sticker.getAttribute('font-size'); w.document.querySelector('.diary-sticker-edit button[aria-label="크게"]').click();
+  sticker=layers[1].querySelector('text');
+  ck('스티커 선택 팝업에서 크기 조절',+sticker.getAttribute('font-size')===size0+10);
+  w.document.querySelector('[data-tool=select]').click();
+  w.document.querySelector('button[data-tool=sticker]').click();
+  ck('종이 스티커 8종과 이모티콘 16종 표시', w.document.querySelectorAll('.diary-art button').length===8 && w.document.querySelectorAll('.diary-stickers button').length===16);
+  w.document.querySelector('button[data-art=deco-cafe]').click();
+  ptr(layers[0],'pointerdown',150,150,'pen',28); ptr(layers[0],'pointerup',150,150,'pen',28);
+  ck('커피 스티커를 로컬 벡터로 삽입', layers[0].querySelector('use')?.getAttribute('href')==='#deco-cafe' && ink().some(item=>item.emoji==='deco-cafe'));
+  w.document.querySelector('.diary-sticker-edit [aria-label="스티커 삭제"]').click();
+  ck('선택한 스티커만 지우고 이모티콘은 남김',!layers[0].querySelector('use') && !!layers[1].querySelector('text'));
+
+  const firstWeek=w.startOfWeekDS(todayDS), firstKey='flowdo.diary.ink.v1:local:'+firstWeek;
+  w.document.querySelector('#diaryNext').click();
+  ck('다른 주로 이동하면 이전 주 필기가 보이지 않음',[...w.document.querySelectorAll('.diary-ink')].every(layer=>!layer.children.length));
+  w.document.querySelector('[data-tool=pen]').click(); const nextLayer=w.document.querySelector('.diary-ink'); nextLayer.getBoundingClientRect=()=>rect; draw(nextLayer,27,100,120,125,140);
+  const secondWeek=w.startOfWeekDS(w.addDaysDS(firstWeek,7));
+  ck('새 주의 필기가 별도 주별 키로 저장',!!w.localStorage.getItem('flowdo.diary.ink.v1:local:'+secondWeek));
+  w.document.querySelector('#diaryPrev').click();
+  ck('이전 주 복귀 시 기존 필기 복원',!!w.document.querySelector('[data-tool=select]') && [...w.document.querySelectorAll('.diary-ink')][1].querySelector('text') && JSON.parse(w.localStorage.getItem(firstKey)||'[]').length>0);
+  const appState=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('획과 스티커가 일반 앱 state 및 동기화 데이터에서 제외',!JSON.stringify(appState).includes('flowdo.diary.ink') && !Object.keys(appState).some(k=>/ink/i.test(k)));
+  w.document.querySelector('.diary-stickers')?.remove();
+  ck('필기 UI 런타임 에러 없음',!getErr());
+  w.close();
+}
+
+
+// ───────────────────────── 월간 다이어리 회귀 ─────────────────────────
+{
+  section('월간 다이어리 날짜 로직');
+  const w = boot(baseState()).window;
+  const period = w.diaryPeriod('month', '2024-02-29');
+  ck('diaryPeriod 월간 키와 표기', period.key === '2024-02' && period.label === '2월' && period.name === '월간' && period.year === '2024' && period.goal === '이달');
+  const feb = w.diaryMonthCells('2024-02-12');
+  const four = w.diaryMonthCells('2026-02-01');
+  ck('4행 달력과 윤년 5행 달력', four.length === 28 && four[0] === '2026-02-01' && four.at(-1) === '2026-02-28' && feb.length === 35 && feb[0] === '2024-01-28' && feb.at(-1) === '2024-03-02');
+  const jun = w.diaryMonthCells('2026-06-01');
+  ck('30일 달력 5행 구성', jun.length === 35 && jun[0] === '2026-05-31' && jun.at(-1) === '2026-07-04');
+  const aug = w.diaryMonthCells('2026-08-20');
+  ck('31일 달력 6행 구성', aug.length === 42 && aug[0] === '2026-07-26' && aug.at(-1) === '2026-09-05');
+  ck('월간 이동 윤년 말일 보정', w.diaryShift('month', '2024-01-31', 1) === '2024-02-29' && w.diaryShift('month', '2024-02-29', 1) === '2024-03-29');
+  ck('월간 이동 연말 경계', w.diaryShift('month', '2026-12-31', 1) === '2027-01-31' && w.diaryShift('month', '2027-01-31', -1) === '2026-12-31');
+  ck('주간과 일간 이동은 월간 이동과 별도', w.diaryShift('week', '2026-12-31', 1) === '2027-01-07' && w.diaryShift('day', '2026-12-31', 1) === '2027-01-01');
+  const merged = w.mergeStates(
+    { monthlyGoals:[{id:'mg:a',month:'2026-06',taskId:'a',updatedAt:2},{id:'mg:gone',month:'2026-06',taskId:'x',updatedAt:3}], weeklyGoals:[{id:'wg:a',week:'2026-06-07',taskId:'a',updatedAt:4}], diaryNotes:[{id:'dn:2026-06',text:'로컬',updatedAt:5}] },
+    { monthlyGoals:[{id:'mg:a',month:'2026-06',taskId:'a',updatedAt:8},{id:'mg:b',month:'2026-07',taskId:'b',updatedAt:6}], weeklyGoals:[{id:'wg:b',week:'2026-06-14',taskId:'b',updatedAt:7}], diaryNotes:[{id:'dn:2026-06',text:'원격',updatedAt:9},{id:'dn:2026-07',text:'7월',updatedAt:10}], deletions:{'mg:gone':3} }
+  );
+  ck('mergeStates 월간 목표 충돌, 추가, 삭제 병합', merged.monthlyGoals.find(x=>x.id==='mg:a')?.updatedAt===8 && merged.monthlyGoals.filter(x=>x.id==='mg:a').length===1 && merged.monthlyGoals.some(x=>x.id==='mg:b') && !merged.monthlyGoals.some(x=>x.id==='mg:gone'));
+  ck('mergeStates 월간 메모 최신 값과 별도 달 보존', merged.diaryNotes.find(x=>x.id==='dn:2026-06')?.text==='원격' && merged.diaryNotes.some(x=>x.id==='dn:2026-07'));
+  ck('mergeStates 주간과 월간 목표 독립 보존', merged.weeklyGoals.length===2 && merged.monthlyGoals.length===2);
+  w.close();
+}
+
+// ───────────────────────── 월간 다이어리 UI 회귀 ─────────────────────────
+{
+  section('월간 다이어리');
+  const task={id:'mg-seed',title:'기존 월간 목표',status:'next',priority:2,due:null,tags:[],createdAt:1,updatedAt:1};
+  const { $, $$, window:w, getErr }=boot(baseState({tasks:[task],monthlyGoals:[],weeklyGoals:[{id:'wg-seed',week:'2026-06-07',taskId:'mg-seed',updatedAt:1}],diaryNotes:[]}),{lastview:'diary'});
+  $('.diary-tabs [data-mode="month"]').click();
+  const month=$('.diary').dataset.period;
+  ck('월간 탭 전환과 달력 셀 렌더 및 주간 목표 분리', month.length===7 && $$('.diary-cell[data-date]').length>=28 && !$('.diary-list').textContent.includes('기존 월간 목표'));
+  $('.diary-add').click(); let popup=$('.goal-picker'), input=popup.querySelector('input');
+  input.value='새 월간 목표'; input.dispatchEvent(new w.Event('input',{bubbles:true})); popup.querySelector('.diary-new button').click();
+  let saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('월간 목표 추가 시 해당 월 키로 연결', saved.monthlyGoals.some(g=>g.month===month && saved.tasks.some(t=>t.id===g.taskId&&t.title==='새 월간 목표')));
+  ck('월간 목표 추가가 주간 목표 컬렉션을 건드리지 않음', saved.weeklyGoals.length===1 && saved.weeklyGoals[0].id==='wg-seed');
+  $('#diaryNext').click();
+  ck('다른 달에 목표가 넘어가지 않음', !$('.diary-goal'));
+  $('#diaryPrev').click();
+  $('.diary-unlink').click(); saved=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('월간 목표 삭제는 연결만 제거', !saved.monthlyGoals.some(g=>g.month===month) && saved.tasks.some(t=>t.title==='새 월간 목표'));
+  const note=$('#diaryNote'); note.value='월간 기록'; note.dispatchEvent(new w.Event('input',{bubbles:true}));
+  $('#diaryNext').click();
+  ck('다른 달 월간 목표와 메모는 분리', $('.diary').dataset.period!==month && !$('.diary-goal') && $('#diaryNote').value==='');
+  $('#diaryNote').value='다음 달 기록'; $('#diaryNote').dispatchEvent(new w.Event('input',{bubbles:true}));
+  $('#diaryPrev').click();
+  ck('이전 달 월간 메모 복원', $('.diary').dataset.period===month && $('#diaryNote').value==='월간 기록');
+  $('.diary-cell[data-date]').click();
+  ck('날짜 셀은 일간 모드와 날짜 키로 전환', $('.diary').classList.contains('diary-view-day') && $('.diary').dataset.period.startsWith('day:'));
+  ck('월간 다이어리 UI 런타임 오류 없음', !getErr());
+  w.close();
+}
+
+
+// ───────────────────────── 일간 다이어리 ─────────────────────────
+{
+  section('일간 다이어리와 TOP 3');
+  const ds='2026-12-15', next='2026-12-16';
+  const task={title:'과제 회신',id:'dt',status:'next',priority:4,due:ds,tags:[],createdAt:1,updatedAt:1};
+  const { $, $$, window:w, getErr }=boot(baseState({
+    tasks:[task,{...task,id:'goal',title:'분석 초안',due:null,repeat:'daily'},
+      {...task,id:'time',title:'교정',block:{date:ds,start:540,duration:180}},
+      {...task,id:'later',title:'자료 취합',due:next,priority:1}],
+    top3:{[ds]:['time','없는항목',null]},
+    events:[['종일',null,null],['새벽',360,30],['아침',450,60],['동시',550,10],['야간',1330,30]]
+      .map(([title,start,duration],i)=>({id:'de'+i,title,start,duration,allDay:start==null,freq:'once',startDate:ds,endDate:ds})),
+    settings:{keepMonths:0}
+  }),{lastview:'diary'});
+  const read=()=>JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  const clickTitle=(sel,title)=>$$(sel).find(b=>b.textContent.includes(title)).click();
+  $('.diary-range').click();
+  $('.date-picker input').value=ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change'));
+  $('.diary-day[data-date="'+ds+'"] .diary-date').click();
+  ck('주간 날짜로 해당 일간 열기', $('.diary').dataset.period==='day:'+ds && $('.diary-range').textContent.includes('화요일'));
+  ck('시간표는 08시부터 21시까지 14칸', $$('.diary-hour').length===14 && $$('.diary-hour')[0].textContent==='08' && $$('.diary-hour')[13].textContent==='21');
+  ck('일간 타임박스와 겹치는 일정은 분리', $$('.diary-block').length===3 && $$('.diary-block').filter(b=>b.style.width==='50%').length===2);
+  ck('TOP 3, 마감일, 타임박스가 겹쳐도 목표에만 표시', $$('.diary-goals .diary-goal').length===1 && $$('.diary-todos .diary-goal').length===1 && !$('.diary-todos').textContent.includes('교정'));
+  $('.diary-agenda').click();
+  ck('종일, 새벽과 야간 일정도 전체 목록에 유지', ['종일','새벽','야간'].every(t=>$('.diary-menu').textContent.includes(t)));
+  $('.diary-add').click(); clickTitle('.diary-choices button','분석 초안');
+  const goal=read().tasks.find(t=>t.id==='goal');
+  ck('기존 목표를 연결할 때 사라진 참조를 빈칸으로 처리', read().top3[ds][1]==='goal' && read().top3UpdatedAt[ds]>0);
+  ck('일간 목표는 타임박스와 동일한 우선순위와 날짜 규칙', goal.priority===2 && goal.due===ds);
+  $('.diary-add').click(); clickTitle('.diary-choices button','자료 취합');
+  const later=read().tasks.find(t=>t.id==='later');
+  ck('기존 우선순위 1과 다른 마감일 유지', later.priority===1 && later.due===next);
+  ck('일간 목표는 3개까지', !$('.diary-add') && $$('.diary-goals .diary-check').length===3);
+  const toggle=()=>$('.diary-goals .diary-check[aria-label="분석 초안 완료"]').click();
+  toggle(); toggle(); toggle();
+  ck('반복 완료를 해제하고 다시 완료해도 다음 회차 하나만 생성', read().tasks.filter(t=>t.repeatFrom==='goal').length===1);
+  clickTitle('.diary-goals .diary-goal-title','분석 초안');
+  $('#f-title').value='분석 초안 작성'; $('#taskSaveBtn').click();
+  const edited=read().tasks.find(t=>t.id==='goal');
+  ck('완료 목표의 제목만 바꾸면 완료일과 상태 유지', edited.title==='분석 초안 작성' && edited.status==='done' && !!edited.completedAt);
+  $('.diary-unlink').click();
+  ck('TOP 3 해제 후 마감이 있는 할 일은 아래 목록으로 복귀', read().top3[ds][0]===null && $('.diary-todos').textContent.includes('교정'));
+  const cleared=read();
+  const other={top3:{[ds]:['time',null,null],[next]:['later']},top3UpdatedAt:{[ds]:1,[next]:2},updatedAt:cleared.updatedAt+100};
+  for(const [a,b] of [[cleared,other],[other,cleared]]){
+    const m=w.mergeStates(a,b);
+    ck('다른 날 수정 후 병합해도 날짜별 목표 해제 유지', m.top3[ds][0]===null && m.top3[next][0]==='later' && m.top3UpdatedAt[ds]===cleared.top3UpdatedAt[ds]);
+  }
+  $('.diary-hour[data-time="17:00"]').click(); clickTitle('.diary-menu button','일정 추가');
+  ck('시간표에서 일정을 추가할 때 선택 날짜와 시각 입력', $('#ev-startdate').value===ds && $('#ev-start').value==='17:00');
+  $('#ev-title').value='저녁 약속'; $('#evSaveBtn').click();
+  ck('일정을 저장하면 일간으로 복귀', $('.diary-blocks').textContent.includes('저녁 약속'));
+  $('.diary-hour[data-time="18:00"]').click(); clickTitle('.diary-menu button','할 일 추가');
+  ck('시간표에서 할 일 추가 시 선택 시간에 배치', $('#f-blockdate').value===ds && $('#f-blockstart').value==='18:00' && $('#f-due').value===ds);
+  $('#f-title').value='정리'; $('#taskSaveBtn').click();
+  ck('새 할 일을 시간표와 목록에서 편집 가능', $('.diary-blocks').textContent.includes('정리') && $('.diary-todos').textContent.includes('정리'));
+  $('#diaryNote').value='일간 메모'; $('#diaryNote').dispatchEvent(new w.Event('input'));
+  $('#diaryNext').click();
+  ck('다음 날은 목표와 메모가 독립', $('.diary').dataset.period==='day:'+next && !$('.diary-goals .diary-goal') && !$('#diaryNote').value);
+  $('#diaryPrev').click();
+  ck('이전 날짜의 메모 복원', $('#diaryNote').value==='일간 메모');
+  $('#diaryMore').click(); clickTitle('.diary-menu button','일간 타임박스');
+  ck('일간 다이어리와 타임박스가 TOP 3를 공유', $('#top3').textContent.includes('자료 취합') && $('#top3').textContent.includes('분석 초안 작성'));
+  ck('일간 런타임 오류 없음', !getErr());
+  w.close();
+}
+
+{
+  section('다이어리 목표와 기존 데이터 정리');
+  const ds='2026-12-13', month='2026-12';
+  const t={id:'first',title:'같은 제목',status:'next',priority:2,tags:[],due:ds,createdAt:1,updatedAt:1};
+  const { $, window:w, getErr }=boot(baseState({
+    tasks:[t,{...t,id:'second',createdAt:2}], top3:{[ds]:['second','first',null]},
+    weeklyGoals:[{id:'wg:'+ds+':second',week:ds,taskId:'second',updatedAt:10}],
+    monthlyGoals:['first','second'].map(taskId=>({id:'mg:'+month+':'+taskId,month,taskId,updatedAt:10})),
+    updatedAt:42
+  }));
+  const read=()=>JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('부팅 시 보관 대상이 없으면 기존 수정 시각 유지', read().updatedAt===42);
+  $('.nav[data-view=settings]').click();
+  $('#dedup').click();
+  const s=read();
+  ck('중복 정리 후 주간 목표가 남은 할 일을 가리킴', s.tasks.length===1 && s.weeklyGoals.length===1 && s.weeklyGoals[0].taskId==='first');
+  ck('두 중복 항목을 모두 고른 달에는 기존 목표 한 건 유지', s.monthlyGoals.length===1 && s.monthlyGoals[0].taskId==='first');
+  ck('중복 목표 연결의 삭제도 다른 기기에 전달', s.deletions['wg:'+ds+':second'] && s.deletions['mg:'+month+':second']);
+  ck('일간 TOP 3에는 같은 원본을 한 번만 표시', s.top3[ds].join(',')==='first,,' && s.top3UpdatedAt[ds]>0);
+  ck('중복 정리 런타임 오류 없음', !getErr());
+  w.close();
+}
+
+{
+  section('다이어리 필기 백업');
+  const owner='diary-test-owner', key='2026-12';
+  const { window:w, $, getErr }=boot(baseState(),{lastAuth:{id:owner}});
+  const pen={id:'stroke1',side:0,at:100,width:2.5,marker:false,color:'#173864',points:[[0,0],[724,912]]};
+  const sticker={id:'sticker1',side:1,at:101,emoji:'⭐',x:5,y:22,size:60,angle:90};
+  const pack=rows=>({format:'teum.diary.ink.v1',rows});
+  const parse=(item,ds=key)=>w.diaryBackupRows(pack([{key:ds,value:item}]),['⭐']);
+  ck('월간 필기, 일간 스티커 백업 허용', parse(pen)?.length===1 && parse(sticker,'day:2024-02-29')?.length===1);
+  ck('잘못된 날짜와 계정이 포함된 키 거부', !parse(pen,'2025-02-29') && !parse(pen,owner+':'+key));
+  ck('허용하지 않는 좌표와 링크형 색상 거부', !parse({...pen,points:[[725,2]]}) && !parse({...pen,color:'url(#link)'}));
+  ck('임의 문자열과 비정상 크기의 스티커 거부', !parse({...sticker,emoji:'<svg>'}) && !parse({...sticker,size:500}));
+  ck('같은 ID를 여러 번 지정한 백업 거부', !w.diaryBackupRows(pack([{key,value:pen},{key,value:pen}]),['⭐']));
+  ck('허용 목록 밖의 속성은 복원하지 않음', parse({...pen,html:'<a>'})[0].value.html===undefined);
+  const storageKey='flowdo.diary.ink.v1:'+owner+':'+key;
+  w.localStorage.setItem(storageKey,JSON.stringify([pen]));
+  w.localStorage.setItem('flowdo.diary.ink.v1:other:'+key,JSON.stringify([sticker]));
+  let blob;
+  w.URL.createObjectURL=b=>{blob=b; return 'blob:fake';};
+  w.HTMLAnchorElement.prototype.click=()=>{};
+  $('.nav[data-view=settings]').click(); $('#expInk').click();
+  await new Promise(r=>setTimeout(r,0));
+  const data=await new Promise(resolve=>{const r=new w.FileReader();r.onload=()=>resolve(JSON.parse(r.result));r.readAsText(blob);});
+  ck('현재 계정 필기만 내보내고 계정 id는 제외', data.rows.length===1 && data.rows[0].value.id===pen.id && !JSON.stringify(data).includes(owner));
+  const incoming=pack([{key,value:{...pen,width:4.5}},{key,value:sticker}]);
+  const file={text:async()=>JSON.stringify(incoming)};
+  w.confirm=()=>true;
+  for(let i=0;i<2;i++) await $('#inkFile').onchange({target:{files:[file]}});
+  const saved=JSON.parse(w.localStorage.getItem(storageKey));
+  ck('중복 백업을 복원해도 원본 획과 스티커 각각 하나 유지', saved.length===2 && saved[0].width===2.5 && saved[1].emoji==='⭐');
+  ck('백업 런타임 오류 없음', !getErr());
+  w.close();
+}
+
+{
+  section('두 기기의 다이어리 동기화');
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const row={id:'u_diary-user',data:baseState(),updated_at:'2026-01-01T00:00:00.000Z'};
+  const writes=[], conflicts=[];
+  const mock={createClient:()=>({
+    auth:{getSession:async()=>({data:{session:{user:{id:'diary-user'}}}}),onAuthStateChange:()=>{}},
+    channel:()=>({on(){return this;},subscribe(){return this;}}),
+    from:()=>({
+      select(){return {eq:()=>({maybeSingle:async()=>({data:structuredClone(row)})})};},
+      async upsert(payload){writes.push(payload);Object.assign(row,structuredClone(payload));return {error:null};},
+      update(payload){
+        const conditions={};
+        return {
+          eq(k,v){conditions[k]=v;return this;},select(){return this;},
+          async maybeSingle(){
+            if(conditions.id!==row.id || conditions.updated_at!==row.updated_at){conflicts.push(conditions);return {data:null,error:null};}
+            writes.push(payload);Object.assign(row,structuredClone(payload));return {data:{updated_at:row.updated_at},error:null};
+          }
+        };
+      }
+    })
+  })};
+  function device(){
+    const g=boot(baseState(),{lastview:'diary',supabase:mock});
+    const timer=g.window.setTimeout.bind(g.window);
+    let pending;
+    g.window.setTimeout=(fn,delay,...args)=>{
+      if(delay===1200){ pending=fn; return 0; }
+      return timer(fn,delay,...args);
+    };
+    g.flush=async()=>{const push=pending;pending=null;await push?.();await sleep(0);};
+    return g;
+  }
+  const a=device(), b=device();
+  await sleep(0);
+  const sig=a.window.stateSignature;
+  const original={tasks:[{id:'b',title:'B'},{id:'a',title:'A'}],top3:{day:['a','b']},updatedAt:1};
+  const reordered={updatedAt:2,top3:{day:['a','b']},tasks:[{title:'A',id:'a'},{title:'B',id:'b'}]};
+  ck('JSONB의 키 순서와 항목 병합 순서가 달라도 같은 내용으로 판단',sig(original)===sig(reordered) && original.tasks[0].id==='b');
+  ck('TOP 3의 순서 변경은 저장 대상',sig(original)!==sig({...reordered,top3:{day:['b','a']}}));
+  a.$('[data-mode=month]').click();
+  a.$('.diary-add').click();
+  const input=a.$('.diary-new input');
+  input.value='데스크톱 월간 목표';input.dispatchEvent(new a.window.Event('input'));
+  a.$('.diary-new button').click();
+  const note=b.$('#diaryNote');note.focus();note.value='태블릿 기록';note.dispatchEvent(new b.window.Event('input'));
+  await a.flush();await b.flush();
+  ck('태블릿 입력 중 원본 textarea와 조합 상태 유지', note===b.$('#diaryNote') && b.window.document.activeElement===note);
+  ck('동시에 저장해도 먼저 저장한 다른 기기의 월간 목표 보존', row.data.monthlyGoals?.length===1 && row.data.tasks.some(t=>t.title==='데스크톱 월간 목표'));
+  note.value='태블릿 기록 수정';note.dispatchEvent(new b.window.Event('input'));
+  note.blur();await sleep(0);
+  ck('입력 종료 후 보류한 병합을 폴링 전에 재개',row.data.diaryNotes?.some(n=>n.text==='태블릿 기록 수정'));
+  await b.flush();
+  ck('다른 기기의 목표와 태블릿 메모가 병합본에 함께 존재', row.data.monthlyGoals?.length===1 && row.data.diaryNotes?.some(n=>n.text==='태블릿 기록 수정'));
+  ck('충돌한 기기는 기대 시각을 확인하고 다시 병합',conflicts.length>0 && writes.every(p=>typeof p.updated_at==='string' && Number.isFinite(Date.parse(p.updated_at))));
+  a.window.dispatchEvent(new a.window.Event('focus'));await sleep(0);
+  a.$('[data-mode=week]').click();
+  ck('다른 기기에 주간 메모 도착', a.$('#diaryNote').value==='태블릿 기록 수정');
+  const count=writes.length;
+  a.window.dispatchEvent(new a.window.Event('focus'));b.window.dispatchEvent(new b.window.Event('focus'));await sleep(0);
+  ck('병합 후 내용이 같으면 다시 업로드하지 않음',writes.length===count);
+  ck('동기화 UI 런타임 오류 없음', !a.getErr()&&!b.getErr());
+  a.window.close();b.window.close();
+}
+
+{
+  section('월간에서 주간과 일간으로 목표 연결');
+  const { $, $$, window:w, getErr }=boot(baseState({
+    tasks:['다른 일','이번 달 계획','다음 달 계획'].map((title,i)=>({id:'t'+i,title,priority:i?4:1,status:'next',due:null,createdAt:i,updatedAt:1,tags:[]})),
+    monthlyGoals:['2026-12','2027-01'].map((month,i)=>({id:'mg:'+month+':t'+(i+1),month,taskId:'t'+(i+1),updatedAt:1}))
+  }),{lastview:'diary'});
+  $('.diary-range').click(); $('.date-picker input').value='2026-12-31';
+  $('.date-picker input').dispatchEvent(new w.Event('change'));
+  ck('월간 목표는 주간에 자동 등록하지 않음', !$('.diary-goal'));
+  $('.diary-add').click();
+  const buttons=$$('.diary-choices button');
+  ck('연말 주에는 두 달 목표를 먼저 표시', buttons.slice(0,2).every(b=>b.textContent.includes('월 목표')) && buttons[2].textContent.includes('다른 일'));
+  buttons.find(b=>b.textContent.includes('이번 달 계획')).click();
+  $('.diary-day[data-date="2026-12-31"] .diary-date').click();
+  $('.diary-add').click();
+  ck('일간에서는 선택한 주간 목표가 첫 후보', $('.diary-choices button').textContent.includes('이번 달 계획') && $('.diary-choices button').textContent.includes('주간 목표'));
+  $('.diary-choices button').click();
+  $('.diary-goals .diary-check').click();
+  const data=JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('월간, 주간, 일간에서 같은 할 일 id 사용',data.tasks.length===3 && data.weeklyGoals[0].taskId==='t1' && data.top3['2026-12-31'][0]==='t1');
+  $('[data-mode=week]').click();
+  ck('일간 완료가 주간에도 반영', $('.diary-goals .diary-check').getAttribute('aria-checked')==='true');
+  $('[data-mode=month]').click();
+  ck('일간 완료가 월간에도 반영', $('.diary-goals .diary-check').getAttribute('aria-checked')==='true');
+  ck('기간 간 연결 런타임 오류 없음', !getErr());
+  w.close();
+}
+
+{
+  section('같은 브라우저에서 다이어리 계정 전환');
+  let onSession, resolveInitial, releaseRead, delayRead=false;
+  const initial=new Promise(resolve=>{resolveInitial=resolve;});
+  const id='dn:'+bootWeek();
+  function bootWeek(){const d=new Date(today); d.setDate(d.getDate()-d.getDay());return fmt(d);}
+  const notes=(text,updatedAt)=>baseState({diaryNotes:[{id,text,updatedAt}],updatedAt});
+  const remote={u_alpha:notes('A 이전',1),u_beta:notes('B 원본',2)}, writes=[];
+  const mock={createClient:()=>({
+    auth:{getSession:()=>initial,onAuthStateChange:fn=>{onSession=fn;}},
+    channel:()=>({on(){return this;},subscribe(){return this;}}),removeChannel(){},
+    from:()=>({
+      select:()=>({eq:(field,key)=>({maybeSingle:async()=>{
+        if(delayRead){delayRead=false;await new Promise(resolve=>{releaseRead=resolve;});}
+        return {data:{data:structuredClone(remote[key]),updated_at:'2026-01-01T00:00:00.000Z'}};
+      }})}),
+      update(payload){
+        const cond={};
+        return {eq(k,v){cond[k]=v;return this;},select(){return this;},async maybeSingle(){
+          writes.push(cond.id);remote[cond.id]=structuredClone(payload.data);return {data:{updated_at:payload.updated_at}};
+        }};
+      }
+    })
+  })};
+  const {window:w,$,getErr}=boot(notes('A 최신',3),{lastview:'diary',lastAuth:{id:'alpha'},supabase:mock});
+  const switchTo=async id=>{onSession('SIGNED_IN',{user:{id}});await sleep(0);};
+  await switchTo('beta');
+  ck('A의 최신 로컬 메모를 B의 기존 데이터에 병합하지 않음',$('#diaryNote').value==='B 원본' && remote.u_beta.diaryNotes[0].text==='B 원본' && !writes.includes('u_beta'));
+  resolveInitial({data:{session:{user:{id:'alpha'}}}});await sleep(0);
+  ck('뒤늦게 도착한 초기 세션이 현재 계정을 바꾸지 않음',$('#diaryNote').value==='B 원본' && JSON.parse(w.localStorage.getItem('flowdo.lastAuth')).id==='beta');
+  $('#diaryNote').value='B 수정';$('#diaryNote').dispatchEvent(new w.Event('input'));
+  ck('B의 변경을 분리해 저장하고 기존 A의 키와 내용을 유지',JSON.parse(w.localStorage.getItem('flowdo.state.v1')).diaryNotes[0].text==='A 최신' && JSON.parse(w.localStorage.getItem('flowdo.state.v1:u_beta')).diaryNotes[0].text==='B 수정');
+  delayRead=true;w.dispatchEvent(new w.Event('focus'));
+  await switchTo('alpha');releaseRead();await sleep(0);
+  ck('계정 변경 전의 늦은 응답을 무시하고 A의 로컬 변경을 복원',$('#diaryNote').value==='A 최신' && remote.u_alpha.diaryNotes[0].text==='A 최신');
+  await switchTo('beta');
+  ck('B의 미전송 변경은 B 계정으로만 전송',$('#diaryNote').value==='B 수정' && remote.u_beta.diaryNotes[0].text==='B 수정' && remote.u_alpha.diaryNotes[0].text==='A 최신');
+  const left=notes('동시 편집 A',10),right=notes('동시 편집 B',10);
+  left.top3={day:['a']};right.top3={day:['b']};left.top3UpdatedAt=right.top3UpdatedAt={day:10};
+  const ab=w.mergeStates(left,right), ba=w.mergeStates(right,left);
+  ck('동시각에 편집한 같은 메모와 TOP 3가 기기 순서와 무관하게 수렴',ab.diaryNotes[0].text===ba.diaryNotes[0].text && ab.top3.day[0]===ba.top3.day[0]);
+  let server=ab;
+  for(let i=0;i<12;i++) server=w.mergeStates(i%2?left:right,server);
+  ck('동일 시각 편집 후 교대로 12번 병합해도 서버 내용 유지',w.stateSignature(server)===w.stateSignature(ab));
+  ck('계정 변경 런타임 오류 없음', !getErr());
   w.close();
 }
 

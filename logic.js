@@ -233,12 +233,134 @@ function tbYToMin(yPx, calStart, calEnd, snap, pxPerMin, offsetMin){
   return tbClampMin(tbSnap(calStart * 60 + yPx / pxPerMin - (offsetMin || 0), snap), calStart, calEnd, snap);
 }
 
+// 주간 다이어리도 타임박스와 같은 일요일을 주의 시작으로 사용한다.
+function diaryRange(ws){
+  const a=parseDS(ws), b=parseDS(addDaysDS(ws,6));
+  const cross=a.getFullYear()!==b.getFullYear();
+  const year=cross?`${a.getFullYear()} – ${b.getFullYear()}`:String(a.getFullYear());
+  const endMonth=a.getMonth()===b.getMonth()?'':`${b.getMonth()+1}월 `;
+  return {year,label:`${a.getMonth()+1}월 ${a.getDate()}일 – ${endMonth}${b.getDate()}일`};
+}
+
+function diaryPeriod(mode,ds){
+  const d=parseDS(ds), start=startOfWeekDS(ds);
+  if(mode==='week') return {...diaryRange(start),key:start,name:'주간',goal:'이번 주',unit:'주'};
+  const year=String(d.getFullYear()), month=(d.getMonth()+1)+'월';
+  if(mode==='month') return {year,label:month,key:ds.slice(0,7),name:'월간',goal:'이달',unit:'달'};
+  return {year,label:`${month} ${d.getDate()}일 ${DOW[d.getDay()]}요일`,key:'day:'+ds,name:'일간',goal:'오늘',unit:'날'};
+}
+
+// 31일에서 짧은 달로 넘어갈 때 해당 월의 말일에 멈춘다.
+function diaryShift(mode,ds,dir){
+  if(mode!=='month') return addDaysDS(ds,dir*(mode==='week'?7:1));
+  const first=addMonthsDS(ds.slice(0,8)+'01',dir);
+  const last=addDaysDS(addMonthsDS(first,1),-1);
+  return first.slice(0,8)+pad(Math.min(+ds.slice(8),+last.slice(8)));
+}
+function diaryMonthCells(ds){
+  const first=ds.slice(0,8)+'01', start=startOfWeekDS(first);
+  const count=parseDS(first).getDay()+parseDS(addDaysDS(addMonthsDS(first,1),-1)).getDate();
+  return Array.from({length:Math.ceil(count/7)*7},(_,i)=>addDaysDS(start,i));
+}
+
+// 같은 날 마감, TOP 3, 타임박스가 겹쳐도 같은 할 일은 한 번만 표시한다.
+function diaryAgenda(ds,events,tasks,top3){
+  const rows=events.map(ev=>({event:ev,title:ev.title,time:ev.allDay?'종일':minToHHMM(ev.start),minute:ev.allDay?-1:ev.start}));
+  const chosen=sortTasks(tasks.filter(t=>t.due===ds || t.block?.date===ds || top3.includes(t.id)));
+  for(const t of chosen){
+    const time=t.block?.date===ds?minToHHMM(t.block.start):(t.due===ds?t.dueTime:null);
+    rows.push({task:t,title:t.title,time:time||'',minute:hhmmToMin(time)??1440});
+  }
+  return rows.sort((a,b)=>a.minute-b.minute);
+}
+
+// 종일 일정과 이른 아침, 야간 일정은 전체 목록에 남긴다. 필기 위치가 달라지지 않도록 시간 축은 고정한다.
+function diaryTimeline(ds,rows){
+  const start=8*60, end=22*60, blocks=[];
+  for(const row of rows){
+    const source=row.event || (row.task.block?.date===ds && row.task.block);
+    if(!source || source.allDay) continue;
+    const from=source.start, to=from+(source.duration||60);
+    if(from>=end || to<=start) continue;
+    // 짧은 일정도 누를 수 있는 높이를 확보한 후 겹침을 계산한다.
+    const top=Math.max(start,Math.min(end-40,from));
+    blocks.push({row,start:top,end:Math.max(top+40,Math.min(end,to))});
+  }
+  const lanes=assignLanes(blocks);
+  return {start,end,blocks:blocks.map((b,i)=>({...b,...lanes[i]}))};
+}
+
+// 필기는 양쪽 지면 각각의 고정 좌표로 보관한다. 회전 후에도 같은 요일에 그린다.
+function diaryPoint(rect,x,y){
+  const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*10)/10;
+  return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
+}
+function diaryPath(points){
+  let path='M'+points[0];
+  if(points.length===1) return path+'l.01 0';
+  for(let i=1;i<points.length-1;i++){
+    const [x,y]=points[i], [nx,ny]=points[i+1];
+    path+='Q'+x+' '+y+' '+(x+nx)/2+' '+(y+ny)/2;
+  }
+  return path+'L'+points[points.length-1];
+}
+
+// 필기 파일에서 SVG에 필요한 값만 복원한다. 페이지 키에 계정 정보나 임의 경로를 허용하지 않는다.
+function diaryBackupRows(data,stickers){
+  if(data?.format!=='teum.diary.ink.v1' || !Array.isArray(data.rows)) return null;
+  const rows=[], ids=new Set();
+  const range=(n,min,max)=>Number.isFinite(n)&&n>=min&&n<=max;
+  const point=(x,y)=>range(x,0,724)&&range(y,0,912);
+  for(const row of data.rows){
+    const key=row?.key, item=row?.value;
+    if(typeof key!=='string' || !/^(?:\d{4}-\d{2}|(?:day:)?\d{4}-\d{2}-\d{2})$/.test(key)) return null;
+    const ds=key.length===7?key+'-01':key.slice(-10);
+    if(todayStr(parseDS(ds))!==ds || (key.length===10 && startOfWeekDS(ds)!==ds)) return null;
+    if(typeof item?.id!=='string' || !/^[a-z0-9]{1,32}$/.test(item.id) || ids.has(key+':'+item.id)) return null;
+    if(![0,1].includes(item.side) || !Number.isSafeInteger(item.at)) return null;
+    ids.add(key+':'+item.id);
+    const {id,side,at}=item, value={id,side,at};
+    if(item.emoji){
+      const {emoji,x,y,size,angle}=item;
+      if(!stickers.includes(emoji)||!point(x,y)||!range(size,28,150)||!range(angle,0,360)) return null;
+      Object.assign(value,{emoji,x,y,size,angle});
+    }else{
+      const {color,width,marker,points}=item;
+      if(typeof color!=='string'||!/^#[a-f\d]{6}$/i.test(color)||!range(width,1,32)||typeof marker!=='boolean') return null;
+      if(!Array.isArray(points)||!points.length||!points.every(p=>Array.isArray(p)&&p.length===2&&point(p[0],p[1]))) return null;
+      Object.assign(value,{color,width,marker,points});
+    }
+    rows.push({key,value});
+  }
+  return rows;
+}
+
+// JSONB는 객체의 키 순서를 바꾼다. 항목 병합 순서와 키 순서만 달라진 경우에는 다시 올리지 않는다.
+// TOP 3, 체크리스트, 집중 순서처럼 위치가 의미를 가지는 배열은 정렬하지 않는다.
+function stateSignature(state){
+  const data={...state};
+  delete data.updatedAt;
+  for(const key of ['tasks','projects','events','sessions','memos','folders','weeklyGoals','monthlyGoals','diaryNotes']){
+    if(Array.isArray(data[key])) data[key]=data[key].slice().sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  }
+  if(data.holidays) data.holidays=data.holidays.slice().sort();
+  return stableJson(data);
+}
+function stableJson(data){
+  return JSON.stringify(data,(_,value)=>{
+    if(!value || typeof value!=='object' || Array.isArray(value)) return value;
+    const sorted=Object.create(null);
+    for(const key of Object.keys(value).sort()) sorted[key]=value[key];
+    return sorted;
+  });
+}
+
 // 동기화 병합(순수): 로컬+원격을 항목 단위로 합쳐 기기 간 데이터 손실 방지.
 //  - tasks: id별 updatedAt 최신 우선
 //  - sessions: id 합집합(추가형 로그)
-//  - projects/events: id 합집합(최상위 updatedAt이 큰 쪽이 충돌 시 우선)
+//  - projects/events/다이어리 목표와 메모: id별 updatedAt 최신 우선
 //  - deletions(tombstone {id:ts}): 합집합(최신 시각). 항목의 updatedAt보다 삭제가 최신이면 제외
-//  - settings/top3/weekNotes/holidays: 최상위 updatedAt이 큰 쪽 채택(스칼라성)
+//  - settings/weekNotes: 키별 병합, top3는 날짜별 수정 시각 우선, holidays는 합집합
 function mergeStates(local, remote){
   const L=local||{}, R=remote||{};
   const newer = (R.updatedAt||0) >= (L.updatedAt||0) ? R : L;
@@ -246,30 +368,32 @@ function mergeStates(local, remote){
   const tomb={};
   for(const m of [L.deletions||{}, R.deletions||{}]) for(const id in m) tomb[id]=Math.max(tomb[id]||0, m[id]||0);
   const alive=(id,upd)=> !(tomb[id] && tomb[id] >= (upd||0));
-  // tasks (updatedAt 최신 우선)
-  const tById={};
-  (L.tasks||[]).forEach(t=>{ tById[t.id]=t; });
-  (R.tasks||[]).forEach(t=>{ const e=tById[t.id]; if(!e||(t.updatedAt||0)>(e.updatedAt||0)) tById[t.id]=t; });
-  const tasks=Object.values(tById).filter(t=>alive(t.id,t.updatedAt));
-  // memos (tasks와 동일: id별 updatedAt 최신 우선, tombstone 적용)
-  const mById={};
-  (L.memos||[]).forEach(m=>{ mById[m.id]=m; });
-  (R.memos||[]).forEach(m=>{ const e=mById[m.id]; if(!e||(m.updatedAt||0)>(e.updatedAt||0)) mById[m.id]=m; });
-  const memos=Object.values(mById).filter(m=>alive(m.id,m.updatedAt));
-  // folders (memos와 동일 규칙)
-  const fById={};
-  (L.folders||[]).forEach(f=>{ fById[f.id]=f; });
-  (R.folders||[]).forEach(f=>{ const e=fById[f.id]; if(!e||(f.updatedAt||0)>(e.updatedAt||0)) fById[f.id]=f; });
-  const folders=Object.values(fById).filter(f=>alive(f.id,f.updatedAt));
+  // 수정 시각이 밀리초까지 같아도 두 기기가 서로 다른 값을 계속 올리지 않도록 같은 순서로 비교한다.
+  const byId=key=>{
+    const entries=new Map();
+    for(const items of [L[key]||[],R[key]||[]]) for(const item of items){
+      const prev=entries.get(item.id);
+      const diff=(item.updatedAt||0)-(prev?.updatedAt||0);
+      if(!prev || diff>0 || (diff===0 && stableJson(item)>stableJson(prev))) entries.set(item.id,item);
+    }
+    return [...entries.values()].filter(item=>alive(item.id,item.updatedAt));
+  };
+  const tasks=byId('tasks'), memos=byId('memos'), folders=byId('folders');
   // sessions (합집합)
   const sById={}; (L.sessions||[]).forEach(s=>sById[s.id]=s); (R.sessions||[]).forEach(s=>sById[s.id]=s);
   const sessions=Object.values(sById).filter(s=> !tomb[s.id]);
-  // projects/events (memos와 동일: id별 updatedAt 최신 우선, tombstone 적용)
-  // 기존엔 최상위 updatedAt 기준 union이라, 다른 기기에서 편집한 일정이 충돌 시 유실되던 문제를 수정.
-  const byId=(key)=>{ const o={}; (L[key]||[]).forEach(x=>{o[x.id]=x;}); (R[key]||[]).forEach(x=>{ const e=o[x.id]; if(!e||(x.updatedAt||0)>(e.updatedAt||0)) o[x.id]=x; }); return Object.values(o).filter(x=>alive(x.id,x.updatedAt)); };
   // settings/top3/weekNotes는 키별 얕은 병합(양쪽 변경 보존, 충돌 시 newer 우선),
   // holidays는 합집합 — 기존엔 'newer 통째로'라 한쪽 변경이 유실되던 비대칭 버그 수정.
   const mergeMap=(key)=>Object.assign({}, older[key]||{}, newer[key]||{});
+  // 다른 날의 메모 편집이 TOP 3 해제를 되돌리지 않도록 날짜별 최종 변경 시각을 우선한다.
+  const top3=mergeMap('top3'), top3UpdatedAt=mergeMap('top3UpdatedAt');
+  for(const ds of Object.keys(top3)){
+    const a=older.top3UpdatedAt?.[ds]||0, b=newer.top3UpdatedAt?.[ds]||0;
+    if(older.top3?.[ds] && (a>b || (a && a===b && stableJson(older.top3[ds])>stableJson(newer.top3?.[ds])))){
+      top3[ds]=older.top3[ds];
+      top3UpdatedAt[ds]=a;
+    }
+  }
   const settings=mergeMap('settings');
   // [프로파일 durability] 유효한 집중 순서(focusOrder)는 null/무효에 덮이지 않는다.
   // 미설정 기기(focusOrder=null)가 더 최신이라는 이유로 설정 기기의 프로파일을 초기화하던 문제 방지.
@@ -287,8 +411,11 @@ function mergeStates(local, remote){
     projects: byId('projects'),
     events: byId('events'),
     settings,
-    top3: mergeMap('top3'),
+    top3, top3UpdatedAt,
     weekNotes: mergeMap('weekNotes'),
+    weeklyGoals: byId('weeklyGoals'),
+    monthlyGoals: byId('monthlyGoals'),
+    diaryNotes: byId('diaryNotes'),
     holidays: [...new Set([...(L.holidays||[]), ...(R.holidays||[])])],
     deletions: tomb,
     updatedAt: Math.max(L.updatedAt||0, R.updatedAt||0)

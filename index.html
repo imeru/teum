@@ -17,6 +17,58 @@
 <body>
 <!-- 아이콘 스프라이트 (미니멀 라인 아이콘, currentColor 상속) -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <!-- 다이어리의 종이 스티커. 필기와 함께 확대할 수 있도록 벡터로 둔다. -->
+  <symbol id="deco-star" viewBox="0 0 64 64">
+    <path fill="#fffdf7" stroke="#fffdf7" stroke-width="9" stroke-linejoin="round" d="M31 7 40 23 57 27 44 39 46 56 30 47 13 53 17 36 6 22 24 21Z"/>
+    <path fill="#f9cc5c" stroke="#926531" stroke-width="2.1" stroke-linejoin="round" d="M31 7 40 23 57 27 44 39 46 56 30 47 13 53 17 36 6 22 24 21Z"/>
+    <path fill="none" stroke="#ffedb2" stroke-width="3" stroke-linecap="round" d="m14 26 13-1 4-9"/>
+  </symbol>
+  <symbol id="deco-cafe" viewBox="0 0 64 64">
+    <g stroke="#825831" stroke-width="1.7" stroke-linejoin="round" fill="#fffaf0">
+      <ellipse cx="29" cy="47" rx="25" ry="11" stroke="#fff" stroke-width="6"/>
+      <ellipse cx="29" cy="47" rx="25" ry="11"/><ellipse cx="30" cy="46" rx="18" ry="7" fill="#ebd6bc" stroke-width="1"/>
+      <path d="M47 26q17-6 11 7-5 9-16 8l1-5q10-1 11-6l-8 1Z"/>
+      <path d="M10 25q1 22 16 23h6q14-2 17-23Z"/>
+      <ellipse cx="29.5" cy="25" rx="19.5" ry="10"/><ellipse cx="29.5" cy="26" rx="15.5" ry="7.3" fill="#bb7742" stroke="none"/>
+      <path stroke="none" fill="#ffebca" d="M30 31c-19-8-8-12-1-7 8-5 15-1 1 7Z"/>
+      <path fill="none" stroke-linecap="round" d="M46 13q6-3 3-9m3 13 5-6M15 36q2 6 6 7"/>
+    </g>
+  </symbol>
+  <symbol id="deco-check" viewBox="0 0 64 64">
+    <path d="M9 30q9 8 15 20Q36 25 55 11" stroke="#fffdf7" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M9 30q9 8 15 20Q36 25 55 11" stroke="#72a790" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="deco-sun" viewBox="0 0 64 64">
+    <g fill="none" stroke="#e7a346" stroke-width="3.8" stroke-linecap="round">
+      <path d="M32 5v6m0 42v6M5 32h6m42 0h6M13 13l4 4m30 30 4 4M13 51l4-4m30-30 4-4"/>
+      <circle cx="32" cy="32" r="16" fill="#fdd77d" stroke-width="2"/>
+      <path d="M26 29v2m12-2v2m-10 5q4 5 8 0" stroke="#7d512e" stroke-width="2.3"/>
+    </g>
+  </symbol>
+  <symbol id="deco-tape" viewBox="0 0 64 64">
+    <g transform="rotate(-12 32 32)"><path d="M4 21h56l-3 5 3 4-3 4 3 5-3 4H4l3-4-3-4 3-5-3-5 3-3Z" fill="#a6cbb7" fill-opacity=".87"/>
+      <path d="m9 42 12-20m-2 20 12-20M29 42l12-20M39 42l12-20M49 42l8-13" stroke="#fcfae9" stroke-width="3.5" opacity=".7"/>
+    </g>
+  </symbol>
+  <symbol id="deco-heart" viewBox="0 0 64 64">
+    <path d="M31 56C18 45 1 31 7 19q9-17 25-1 16-17 25-1c8 15-14 31-26 39Z" stroke="#fffdf7" stroke-width="7" fill="#fffdf7"/>
+    <path d="M31 56C18 45 1 31 7 19q9-17 25-1 16-17 25-1c8 15-14 31-26 39Z" stroke="#984f52" stroke-width="2" fill="#ed9d96"/>
+    <path d="M13 25q0-7 7-8" fill="none" stroke="#ffe3db" stroke-width="4" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="deco-book" viewBox="0 0 64 64">
+    <g fill="#fffbef" stroke="#415d6b" stroke-width="2" stroke-linejoin="round" transform="rotate(9 32 32)">
+      <rect x="4" y="14" width="56" height="38" rx="3" fill="#89acbf"/>
+      <path d="M8 10q16-2 24 5 8-7 24-5v37q-13-2-24 3-10-5-24-3Z"/>
+      <path d="M32 15v35M14 20l12 1m-12 6 12 1m-12 6 12 1m12-14 12-1m-12 8 12-1" opacity=".45"/>
+      <path d="m41 11 6-1v23l-3-3-3 3Z" fill="#e6a569" stroke="none"/>
+    </g>
+  </symbol>
+  <symbol id="deco-tree" viewBox="0 0 64 64">
+    <rect x="27" y="47" width="10" height="13" rx="2" fill="#a67850"/>
+    <path d="m32 8 15 18-6-1 11 13h-7l11 12q-24 6-48 0l11-12h-7l11-13-6 1Z" fill="#779c81" stroke="#fffaf1" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M32 2l3 5 6 1-5 4 1 6-5-3-5 3 1-6-5-4 6-1Z" fill="#f3c75d" stroke="#c99943" stroke-width="1"/>
+    <g fill="#ffe2a1"><circle cx="26" cy="25" r="2.3"/><circle cx="38" cy="33" r="2"/><circle cx="22" cy="44" r="2.5"/><circle cx="41" cy="47" r="2"/></g>
+  </symbol>
   <symbol id="i-today" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><circle cx="12" cy="14.5" r="1.5" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-suggest" viewBox="0 0 24 24"><path d="M12 3.5l1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7z"/><path d="M18.6 15.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z"/></symbol>
   <symbol id="i-plan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></symbol>
@@ -50,6 +102,17 @@
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5l-.5 6-2.5 2.3v1.4h10v-1.4L14.5 9.5 14 3.5M12 13.5V20.5"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5l-7 6.5 7 6.5"/></symbol>
+  <symbol id="i-diary" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v15q5-2 10 1 5-3 10-1V5q-6-2-10 1v15"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 12h.01M12 12h.01M20 12h.01" stroke-width="3.2"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path stroke-dasharray="2.35 2.75" d="M10 20C4 20-1 15 5 8C11 0 22 1 22 9C22 16 11 19 8 22"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="m3 21 3.3-12 8.1-4 4.6 4.6-4 8.1L3 21ZM3 21l7.2-7.2M13 5l3.5-3.4L22.4 7.5 19 11"/><circle cx="11" cy="13" r="1.65"/></symbol>
+  <symbol id="i-marker" viewBox="0 0 24 24"><path fill="#ffdf63" d="M3 20.5 6 16l2 2-2.5 3zM8 10l6 6-3 3-5-1-1-5z"/><path d="M6 12 16 2l6 6-10 10M14 4l6 6"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m3 13 10-10q1.5-1.5 3 0l5 5q1.5 1.5 0 3L11 21H8l-5-5q-1.5-1.5 0-3ZM7 9l8 8m-6 4h11"/></symbol>
+  <symbol id="i-sticker" viewBox="0 0 24 24"><path d="M22 12A10 10 0 1 0 12 22Q16 22 22 15ZM14 21q-1-9 7-7M7 14q3 3 7 1M8 9h.12m7 0h.12" /></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M3 10h12a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 4 6 6-6 6m6-6H9a5 5 0 0 0 0 10h3"/></symbol>
 </defs></svg>
 <!-- 로그인 게이트 (로그인 전까지 앱 위를 덮음) -->
 <div id="authGate" class="auth-gate show checking">
@@ -91,6 +154,7 @@
     <button class="nav" data-view="search"><span class="ico"><svg><use href="#i-search"/></svg></span> 검색</button>
     <button class="nav" data-view="today"><span class="ico"><svg><use href="#i-today"/></svg></span> 오늘 할 일 <span class="count" id="c-today"></span></button>
     <button class="nav" data-view="suggest"><span class="ico"><svg><use href="#i-suggest"/></svg></span> 지금 이 틈</button>
+    <button class="nav" data-view="diary"><span class="ico"><svg><use href="#i-diary"/></svg></span> 다이어리</button>
     <button class="nav" data-view="plan"><span class="ico"><svg><use href="#i-plan"/></svg></span> 타임박스</button>
     <button class="nav" data-view="pomodoro"><span class="ico"><svg><use href="#i-pomo"/></svg></span> 뽀모도로 <span class="count" id="c-pomo"></span></button>
 

@@ -6,6 +6,11 @@
   // ---------- State ----------
   const LS_KEY = 'flowdo.state.v1';
   const CFG_KEY = 'flowdo.cloud.v1';
+  // 기존 계정은 원래 저장 키를 그대로 쓴다. 같은 브라우저의 다른 계정만 별도 키를 쓴다.
+  const OWNER_KEY='flowdo.primaryOwner.v1';
+  let primaryOwner=localStorage.getItem(OWNER_KEY)||lastAuth()?.id||'';
+  let localOwner=lastAuth()?.id||primaryOwner;
+  function accountKey(key){ return !localOwner || localOwner===primaryOwner?key:key+':u_'+localOwner; }
   // PROJECT_COLORS/DOW/STATUS/FREQ/PLANVIEW → constants.js, 순수 헬퍼 → helpers.js
   // 공용 백엔드: anon(publishable) 키는 클라이언트 공개용이며 데이터 보호는 RLS가 담당.
   // 모든 방문자가 별도 설정 없이 같은 백엔드로 Google 로그인 → 자동 동기화.
@@ -31,12 +36,14 @@
   let supa = null;          // supabase client
   let syncTimer = null;
   let lastSyncSig = '';     // 마지막으로 서버에 올린 내용 시그니처(중복 업로드 방지)
+  let syncBase=null;        // 마지막으로 읽고 병합한 서버 행. 확인 전에는 덮어쓰지 않는다.
+  let deferredPullKey='';
   let syncError = false;    // 마지막 업로드 실패 여부(배지 표시용)
   let rtChannel = null;     // Supabase Realtime 구독 채널(즉시 동기화)
   let authUser = null;      // 로그인된 Google 계정
   let authChecked = false;  // 세션 확인 완료 여부 (게이트 로딩 표시용)
   let deferredInstall = null; // PWA 설치 프롬프트 (Chromium 계열)
-  function syncKey(){ return authUser ? ('u_'+authUser.id) : (cloud.space||''); }
+  function syncKey(){ return authUser ? (localOwner===authUser.id?'u_'+authUser.id:'') : (cloud.space||''); }
 
   // Pomodoro runtime (lives across view switches)
   // remaining은 표시용 캐시다. 진행 중 정답은 endAt(만료 시각)이라 창을 내려 setInterval이 늦춰져도 시간이 정확하다.
@@ -51,17 +58,21 @@
       sessions: [],
       settings: { focus:25, short:5, long:15, longEvery:4, notify:false, notifyLead:5, focusOrder:null, keepMonths:6, autoRules:[] },
       top3: {},
+      top3UpdatedAt: {},
       events: [],
       holidays: [],
       memos: [],       // 참고용 메모 [{id,title,body,html,color,folderId,pinned,trashedAt,createdAt,updatedAt}]
       folders: [],     // 메모 분류 폴더 [{id,name,createdAt,updatedAt}] — '전체'/'휴지통'은 가상
       weekNotes: {},
+      weeklyGoals: [], // 주별 할 일 연결. 마감일이나 GTD 상태와 독립적이다.
+      monthlyGoals: [],
+      diaryNotes: [],  // 주간 리뷰의 회고와 구분되는 줄노트
       deletions: {},   // {id: deletedAt} — 동기화 병합 시 삭제 보존(tombstone)
       updatedAt: Date.now()
     };
   }
   function load(){
-    try{ const s=JSON.parse(localStorage.getItem(LS_KEY)); if(s&&s.tasks) return migrate(s); }catch(e){}
+    try{ const s=JSON.parse(localStorage.getItem(accountKey(LS_KEY))); if(s&&s.tasks) return migrate(s); }catch(e){}
     localPristine=true; return defaultState(); // 저장된 상태 없음 → 데모 시드(편집 전까지 pristine)
   }
   function migrate(s){
@@ -73,6 +84,7 @@
     if(s.settings.keepMonths===undefined) s.settings.keepMonths=6; // 데이터 다이어트: 완료 후 N개월 지나면 보관(0=끄기)
     if(!Array.isArray(s.settings.autoRules)) s.settings.autoRules=[]; // 자동 규칙(키워드→기본값). 미설정=빈 배열
     if(!s.top3) s.top3={};
+    if(!s.top3UpdatedAt) s.top3UpdatedAt={};
     if(!s.events) s.events=[];
     if(!s.holidays) s.holidays=[];
     s.events.forEach(ev=>{
@@ -85,6 +97,9 @@
     (s.tasks||[]).forEach(t=>{ if(t.weight!=='light'&&t.weight!=='focus') t.weight=null; }); // 에너지/집중도 가중치 정규화
     (s.tasks||[]).forEach(t=>{ if(t.repeat!=='daily'&&t.repeat!=='weekly'&&t.repeat!=='monthly') t.repeat=null; }); // 반복 주기 정규화
     if(!s.weekNotes) s.weekNotes={};
+    if(!Array.isArray(s.weeklyGoals)) s.weeklyGoals=[];
+    if(!Array.isArray(s.monthlyGoals)) s.monthlyGoals=[];
+    if(!Array.isArray(s.diaryNotes)) s.diaryNotes=[];
     if(!Array.isArray(s.memos)) s.memos=[];
     if(!Array.isArray(s.folders)) s.folders=[];
     s.memos.forEach(m=>{ if(m.folderId===undefined||m.folderId===null) m.folderId=''; if(typeof m.pinned!=='boolean') m.pinned=false; if(typeof m.trashedAt!=='number') m.trashedAt=0; });
@@ -99,7 +114,7 @@
   function save(){
     localPristine=false; // 사용자가 편집함 → 더 이상 데모 시드 아님
     state.updatedAt = Date.now();
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
+    localStorage.setItem(accountKey(LS_KEY), JSON.stringify(state));
     scheduleSync();
   }
 
@@ -170,7 +185,7 @@
   function countFor(fn){ return state.tasks.filter(fn).length; }
 
   // 다음 실행 시 복원할 화면(필터 뷰·설정 제외)
-  const RESTORABLE_VIEWS = new Set(['today','suggest','plan','pomodoro','gtdboard','memo','inbox','next','waiting','someday','done','review','weekreview']);
+  const RESTORABLE_VIEWS = new Set(['today','suggest','plan','diary','pomodoro','gtdboard','memo','inbox','next','waiting','someday','done','review','weekreview']);
   function setView(v, filter=null){
     currentView=v; currentFilter=filter;
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v && !filter));
@@ -181,9 +196,12 @@
 
   // ---------- Render ----------
   function render(){
+    $('.app').classList.toggle('diary-open',currentView==='diary');
+    if(currentView!=='diary'){ diaryFocus=false; diaryGesture=null; diaryResize?.disconnect(); }
     renderSidebarCounts();
     renderProjectNav();
     renderTagNav();
+    if(currentView==='diary'){ renderDiary(); return; }
     if(currentView==='plan'){ renderPlan(); return; }
     if(currentView==='pomodoro'){ renderPomodoro(); return; }
     if(currentView==='suggest'){ renderSuggest(); return; }
@@ -966,7 +984,8 @@
   function spawnRepeat(t){
     const anchor=(t.due && t.due>=todayStr())?t.due:todayStr(); // 밀린 반복은 오늘 기준으로 다음 회차
     const due=nextRepeatDate(t.repeat, anchor); if(!due) return null;
-    const n={...t, id:uid(), status:t._prev||'next', due, block:null, completedAt:null, createdAt:Date.now(), updatedAt:Date.now()};
+    if(state.tasks.some(next=>next.repeatFrom===t.id)) return null;
+    const n={...t, id:uid(), repeatFrom:t.id, status:t._prev||'next', due, block:null, completedAt:null, createdAt:Date.now(), updatedAt:Date.now()};
     delete n._prev;
     if(n.subtasks&&n.subtasks.length) n.subtasks=n.subtasks.map(s=>({...s, id:uid(), done:false})); // 체크리스트 초기화
     state.tasks.push(n); return n.id;
@@ -993,6 +1012,747 @@
       delete state.deletions[id]; t.updatedAt=Date.now(); state.tasks.push(t); save(); render();
     });
   }
+
+  // ---------- 다이어리 ----------
+  let diaryDate=todayStr(), diaryFocus=false, diaryGesture=null;
+  const diaryModes={month:'월간',week:'주간',day:'일간'};
+  const lastDiaryMode=localStorage.getItem('flowdo.diaryMode');
+  let diaryMode=Object.prototype.hasOwnProperty.call(diaryModes,lastDiaryMode)?lastDiaryMode:'week';
+  const diaryTools={select:'선택 및 이동',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
+  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false};
+  const diaryArt={'deco-star':'별','deco-cafe':'커피','deco-check':'체크','deco-sun':'해','deco-tape':'테이프','deco-heart':'하트','deco-book':'책','deco-tree':'트리'};
+  const diaryEmoji=['⭐','☕','🌿','📌','✅','❤️','😊','🎯','💡','✈️','📚','🎂','☀️','🎄','🎵','✨'];
+  function diaryPopup(html,position=''){
+    const popup=el(`<div class="diary-popup ${position}">${html}</div>`);
+    $('.diary').appendChild(popup);
+    return popup;
+  }
+  function diaryPlan(view,ds=diaryDate){
+    planDate=ds; miniMonth=ds.slice(0,8)+'01'; planView=view;
+    localStorage.setItem('flowdo.planview',view);
+    setView('plan');
+  }
+  function goDiary(ds,mode=diaryMode){
+    diaryDate=ds; diaryMode=mode;
+    localStorage.setItem('flowdo.diaryMode',mode);
+    if(currentView==='diary') renderDiary(); else setView('diary');
+  }
+  function renderDiary(){
+    diaryGesture=null;
+    const period=diaryPeriod(diaryMode,diaryDate), ws=startOfWeekDS(diaryDate);
+    const samePage=$('.diary')?.dataset.period===period.key;
+    const scroll=samePage?$('.diary-scroll').scrollTop:0;
+    const title=period.name+' 다이어리';
+    $('#viewTitle').textContent=title;
+    $('#viewSub').textContent='';
+    const book=el(`<section class="diary diary-view-${diaryMode}${diaryFocus?' expanded':''}" data-period="${period.key}" aria-label="${title}">
+      <header class="diary-bar">
+        <button class="diary-brand" aria-label="앱 메뉴 열기" title="앱 메뉴 열기"><img src="icons/logo-symbol-tight.svg" alt=""><span>TEUM</span></button>
+        <div class="diary-tabs">
+          ${Object.entries(diaryModes).map(([mode,label])=>`<button data-mode="${mode}"${diaryMode===mode?' aria-current="page"':''}>${label}</button>`).join('')}
+        </div>
+        <div class="diary-actions">
+          <button id="diaryToday">오늘</button>
+          <button class="diary-expand" aria-label="넓게 보기">${svgIco('expand')}</button>
+          <button id="diaryMore" aria-label="다이어리 메뉴">${svgIco('more')}</button>
+        </div>
+      </header>
+      <div class="diary-scroll"><div class="diary-spread">
+        <section class="diary-sheet diary-left" aria-label="${period.name} 일정">
+          <div class="diary-head">
+            <button id="diaryPrev" aria-label="이전 ${period.unit}">${svgIco('back')}</button>
+            <button class="diary-range" title="날짜 선택"><span>${period.year}</span><strong>${period.label}</strong></button>
+            <button id="diaryNext" aria-label="다음 ${period.unit}">${svgIco('back')}</button>
+          </div>
+          <div class="diary-days"></div>
+        </section>
+        <section class="diary-sheet diary-right" aria-label="목표와 메모">
+          <div class="diary-goals"><h2>${period.goal} 목표</h2><div class="diary-list"></div>
+            <button class="diary-add">${svgIco('plus')} 목표 추가</button>
+          </div>
+          ${diaryMode==='day'?`<div class="diary-todos"><h2>할 일 <button aria-label="할 일 추가">${svgIco('plus')}</button></h2><div class="diary-list"></div></div>`:''}
+          <div class="diary-memo"><h2>메모</h2><textarea id="diaryNote" aria-label="${title} 메모" spellcheck="false"></textarea></div>
+        </section>
+      </div></div>
+      <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
+        ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
+      </div></div>
+    </section>`);
+    content.replaceChildren(book);
+    const q=s=>book.querySelector(s);
+    q('.diary-brand').onclick=openSidebar;
+    q('#diaryToday').onclick=()=>goDiary(todayStr());
+    q('#diaryPrev').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,-1));
+    q('#diaryNext').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,1));
+    q('.diary-range').onclick=()=>{
+      const box=diaryPopup(`<label>날짜 선택 <input type="date" value="${diaryDate}"></label>`,'date-picker');
+      const input=box.querySelector('input');
+      input.onchange=()=>{ if(input.value && input.value.length===10) goDiary(input.value); };
+      input.focus();
+    };
+    book.querySelectorAll('[data-mode]').forEach(btn=>btn.onclick=()=>goDiary(diaryDate,btn.dataset.mode));
+    q('.diary-expand').onclick=()=>{ diaryFocus=true; book.classList.add('expanded'); };
+    const restore=el(`<button class="diary-restore" aria-label="넓게 보기 종료">${svgIco('shrink')}</button>`);
+    restore.onclick=()=>{ diaryFocus=false; book.classList.remove('expanded'); };
+    book.appendChild(restore);
+    q('#diaryMore').onclick=()=>{
+      const menu=diaryPopup(`<button>${svgIco('menu')} 앱 메뉴</button><button>${svgIco('plus')} 새 할 일</button>
+        <button>${svgIco('plan')} ${period.name} 타임박스</button><button>${svgIco('week')} 주간 리뷰</button>
+        <button>${svgIco('guide')} 필기 사용법</button>`,'diary-menu');
+      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},diaryHelp];
+      menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
+    };
+    book.addEventListener('click',e=>{
+      if(e.target.closest('.diary-popup,.diary-ink')) return;
+      q('.diary-popup')?.remove();
+    },true);
+    if(diaryMode==='month') renderDiaryMonth(q('.diary-days'));
+    else if(diaryMode==='day') renderDiaryDay(book,diaryDate);
+    else for(let n=0;n<7;n++) q('.diary-days').appendChild(diaryDay(addDaysDS(ws,n)));
+    renderDiaryGoals(book,period);
+    const note=q('#diaryNote'), noteId='dn:'+period.key;
+    note.value=state.diaryNotes.find(item=>item.id===noteId)?.text||'';
+    note.oninput=()=>{
+      let item=state.diaryNotes.find(x=>x.id===noteId);
+      if(!item){ item={id:noteId}; state.diaryNotes.push(item); }
+      // 빈 값도 동기화해야 다른 기기의 이전 메모가 되살아나지 않는다.
+      item.text=note.value; item.updatedAt=Math.max(Date.now(),(item.updatedAt||0)+1);
+      save(); // 입력 중엔 기존 textarea와 IME 조합을 유지한다.
+    };
+    mountDiaryInk(book,period.key);
+    q('.diary-scroll').scrollTop=scroll;
+  }
+  function diaryItems(ds){
+    return diaryAgenda(ds,state.events.filter(ev=>eventOccursOn(ev,ds)),state.tasks,state.top3[ds]||[]);
+  }
+  function renderDiaryMonth(host){
+    const cells=diaryMonthCells(diaryDate);
+    host.style.setProperty('--weeks',cells.length/7);
+    for(const [i,name] of [...DOW].entries()) host.appendChild(el(`<div class="diary-dow ${i===0?'d-sun':i===6?'d-sat':''}">${name}</div>`));
+    for(const ds of cells){
+      if(ds.slice(0,7)!==diaryDate.slice(0,7)){host.appendChild(el('<div class="diary-cell"></div>')); continue;}
+      const holiday=holidayName(ds), rows=diaryItems(ds);
+      const cell=el(`<button class="diary-cell" data-date="${ds}" aria-label="${ds} 일간 다이어리">
+        <strong class="${dayColorClass(ds)}"${ds===todayStr()?' aria-current="date"':''}>${+ds.slice(8)}</strong>
+        ${holiday?`<small class="diary-holiday">${esc(holiday)}</small>`:''}
+      </button>`);
+      const limit=holiday?1:2;
+      for(const row of rows.slice(0,limit)){
+        cell.appendChild(el(`<span class="${row.task&&isDone(row.task)?'finished':''}">${esc(row.title)}</span>`));
+      }
+      if(rows.length>limit) cell.appendChild(el(`<small>+${rows.length-limit}</small>`));
+      cell.title=[ds,holiday,...rows.map(x=>x.title)].filter(Boolean).join('\n');
+      cell.onclick=()=>goDiary(ds,'day');
+      host.appendChild(cell);
+    }
+  }
+  function diaryDay(ds){
+    const date=parseDS(ds), holiday=holidayName(ds);
+    const day=el(`<div class="diary-day" data-date="${ds}">
+      <button class="diary-date ${dayColorClass(ds)}" title="${ds} 일간 다이어리"${ds===todayStr()?' aria-current="date"':''}>
+        <strong>${date.getDate()}</strong> ${DOW[date.getDay()]}
+      </button>
+      <div class="diary-entries"></div>
+      <button class="diary-day-add" aria-label="${ds} 일정 또는 할 일 추가">${svgIco('plus')}</button>
+    </div>`);
+    day.querySelector('.diary-date').onclick=()=>goDiary(ds,'day');
+    day.querySelector('.diary-day-add').onclick=()=>diaryAddMenu(ds);
+    const entries=day.querySelector('.diary-entries');
+    if(holiday) entries.appendChild(el(`<small class="diary-holiday">${esc(holiday)}</small>`));
+    const rows=diaryItems(ds);
+    for(const {event,task,title,time} of rows){
+      const row=el(`<div class="diary-entry${task&&isDone(task)?' finished':''}">
+        <button class="diary-entry-title" title="${esc(title)}"><time>${esc(time)}</time><span>${esc(title)}</span></button></div>`);
+      row.querySelector('button').onclick=()=>event?openEvent(event.id):openTask(task.id);
+      if(task) row.appendChild(diaryCheck(task));
+      entries.appendChild(row);
+    }
+    return day;
+  }
+  function newDiaryTask(ds,time){
+    openTask(null);
+    if(ds) $('#f-due').value=ds;
+    if(time){
+      $('#f-blockdate').value=ds;
+      $('#f-blockstart').value=time;
+      $('#f-blockdur').value=60;
+    }
+  }
+  function diaryAddMenu(ds,time){
+    const date=parseDS(ds);
+    const panel=diaryPopup(`<h2>${date.getMonth()+1}월 ${date.getDate()}일 ${time||''}</h2><button>${svgIco('cal')} 일정 추가</button>
+      <button>${svgIco('list')} 할 일 추가</button>`,'diary-menu');
+    const [event,task]=panel.querySelectorAll('button');
+    event.onclick=()=>{panel.remove();openEvent(null,'once',ds);if(time) $('#ev-start').value=time;};
+    task.onclick=()=>{panel.remove();newDiaryTask(ds,time);};
+  }
+  function renderDiaryDay(book,ds){
+    const host=book.querySelector('.diary-days'), rows=diaryItems(ds), holiday=holidayName(ds);
+    const {start,end,blocks}=diaryTimeline(ds,rows);
+    const entries=rows.filter(r=>r.event || r.task.block?.date===ds);
+    const agenda=el(`<button class="diary-agenda" aria-label="전체 일정 ${entries.length}건">일정 ${entries.length}</button>`);
+    book.querySelector('.diary-head').appendChild(agenda);
+    if(holiday) book.querySelector('.diary-range span').append('  '+holiday);
+    agenda.onclick=()=>{
+      const panel=diaryPopup(`<h2>전체 일정</h2><button>${svgIco('plus')} 일정 추가</button>`,'diary-menu');
+      panel.querySelector('button').onclick=()=>{panel.remove();openEvent(null,'once',ds);};
+      for(const item of entries){
+        const b=el(`<button><time>${esc(item.time)}</time> ${esc(item.title)}</button>`);
+        b.onclick=()=>{panel.remove();item.event?openEvent(item.event.id):openTask(item.task.id);};
+        panel.appendChild(b);
+      }
+    };
+    for(let minute=start;minute<end;minute+=60){
+      const time=minToHHMM(minute);
+      const hour=el(`<button class="diary-hour" data-time="${time}" aria-label="${time} 일정 또는 할 일 추가">${time.slice(0,2)}</button>`);
+      hour.onclick=()=>diaryAddMenu(ds,time);
+      host.appendChild(hour);
+    }
+    const layer=el('<div class="diary-blocks"></div>');
+    for(const block of blocks){
+      const {row,lane,lanes}=block, {task,event,time,title}=row;
+      const b=el(`<button class="diary-block${event?' event':''}${task&&isDone(task)?' finished':''}"
+        title="${esc(time)} ${esc(title)}"><span>${esc(title)}</span></button>`);
+      b.style.top=(block.start-start)*100/(end-start)+'%';
+      b.style.height=(block.end-block.start)*100/(end-start)+'%';
+      b.style.left=lane*100/lanes+'%';
+      b.style.width=100/lanes+'%';
+      b.onclick=()=>event?openEvent(event.id):openTask(task.id);
+      layer.appendChild(b);
+    }
+    host.appendChild(layer);
+    const ids=getTop3(ds), todos=book.querySelector('.diary-todos');
+    todos.querySelector('button').onclick=()=>newDiaryTask(ds);
+    for(const {task} of rows){
+      if(task&&!ids.includes(task.id)) todos.querySelector('.diary-list').appendChild(diaryTaskRow(task));
+    }
+  }
+  function diaryCheck(task){
+    const check=el(`<button class="diary-check" role="checkbox" aria-checked="${isDone(task)}" aria-label="${esc(task.title)} 완료"><span></span></button>`);
+    check.onclick=()=>toggleDone(task.id);
+    return check;
+  }
+  function diaryTaskRow(t){
+    const row=el(`<div class="diary-goal${isDone(t)?' finished':''}">
+      <button class="diary-goal-title" title="${esc(t.title)}">${esc(t.title)}</button></div>`);
+    row.prepend(diaryCheck(t));
+    row.querySelector('.diary-goal-title').onclick=()=>openTask(t.id);
+    return row;
+  }
+  function diaryGoal(field,period,taskId){
+    const id=(field==='month'?'mg:':'wg:')+period+':'+taskId;
+    const updatedAt=Math.max(Date.now(),(state.deletions[id]||0)+1);
+    return {id,[field]:period,taskId,updatedAt};
+  }
+  function renderDiaryGoals(book,period){
+    const daily=diaryMode==='day', monthly=diaryMode==='month', ds=diaryDate;
+    const group=monthly?'monthlyGoals':'weeklyGoals', field=monthly?'month':'week';
+    const list=book.querySelector('.diary-goals .diary-list');
+    const goals=daily?getTop3(ds).map((taskId,slot)=>({taskId,slot})).filter(g=>g.taskId):state[group].filter(g=>g[field]===period.key);
+    const ids=new Set(goals.map(g=>g.taskId));
+    for(const goal of goals){
+      const t=state.tasks.find(x=>x.id===goal.taskId);
+      if(!t) continue;
+      const row=diaryTaskRow(t);
+      const unlink=el(`<button class="diary-unlink" aria-label="${esc(t.title)} 목표에서 빼기" title="목표에서만 빼기">×</button>`);
+      row.appendChild(unlink);
+      unlink.onclick=()=>{
+        if(daily) clearTop3Slot(goal.slot,ds);
+        else{
+          state[group]=state[group].filter(g=>g.id!==goal.id);
+          state.deletions[goal.id]=Math.max(Date.now(),goal.updatedAt||0);
+          save(); render();
+        }
+        toast(period.goal+' 목표에서 뺐습니다.',()=>link(t.id,goal.slot));
+      };
+      list.appendChild(row);
+    }
+    function link(taskId,preferred){
+      if(daily){
+        const slots=getTop3(ds);
+        if(slots.includes(taskId)) return;
+        const slot=preferred!=null && !slots[preferred]?preferred:slots.indexOf(null);
+        if(slot<0){ toast('오늘의 목표가 모두 찼습니다.'); return; }
+        setTop3Slot(slot,taskId,ds);
+        return;
+      }
+      const goal=diaryGoal(field,period.key,taskId);
+      if(state[group].some(g=>g.id===goal.id) || !state.tasks.some(t=>t.id===taskId)) return;
+      state[group].push(goal);
+      save(); render();
+      const current=$('.diary-list');
+      if(current) current.scrollTop=current.scrollHeight;
+    }
+    const addGoal=book.querySelector('.diary-add');
+    if(daily && goals.length===3){ addGoal.remove(); return; }
+    addGoal.onclick=()=>{
+      const popup=diaryPopup(`<h2>${period.goal} 목표</h2>
+        ${daily?'<small>타임박스의 TOP 3에 추가합니다. 우선순위를 2 이상으로 높이고 마감일이 비어 있으면 선택한 날짜로 지정합니다.</small>':''}
+        <div class="diary-new"><input aria-label="목표 입력" placeholder="새 목표 입력 또는 할 일 검색"><button disabled>추가</button></div>
+        <small>기존 할 일에서 선택</small><div class="diary-choices"></div>`,'goal-picker');
+      const input=popup.querySelector('input'), add=popup.querySelector('button'), choices=popup.querySelector('.diary-choices');
+      const available=sortTasks(state.tasks.filter(t=>!isDone(t)&&!ids.has(t.id)));
+      // 주가 두 달에 걸치면 양쪽 월간 목표가 모두 후보가 된다. 자동으로 목표에 추가하지 않는다.
+      const source=new Map();
+      const ws=startOfWeekDS(ds);
+      const months=daily?[ds.slice(0,7)]:[ws.slice(0,7),addDaysDS(ws,6).slice(0,7)];
+      if(!monthly){
+        for(const g of state.monthlyGoals){
+          if(months.includes(g.month)) source.set(g.taskId,Number(g.month.slice(-2))+'월 목표');
+        }
+        if(daily) for(const g of state.weeklyGoals) if(g.week===ws) source.set(g.taskId,'주간 목표');
+        const rank=t=>source.get(t.id)==='주간 목표'?0:source.has(t.id)?1:2;
+        available.sort((a,b)=>rank(a)-rank(b));
+      }
+      const filter=()=>{
+        const term=input.value.trim().toLowerCase();
+        choices.replaceChildren(); add.disabled=!term;
+        available.filter(t=>t.title.toLowerCase().includes(term)).forEach(t=>{
+          const details=[source.get(t.id),t.due].filter(Boolean).join(' / ');
+          const b=el(`<button><span>${esc(t.title)}</span><small>${esc(details)}</small></button>`);
+          b.onclick=()=>link(t.id); choices.appendChild(b);
+        });
+        if(!choices.children.length) choices.textContent='선택할 할 일이 없습니다.';
+      };
+      input.oninput=filter;
+      input.onkeydown=e=>{ if(isEnterKey(e)){e.preventDefault();add.click();} };
+      add.onclick=()=>{
+        const title=input.value.trim(); if(!title) return;
+        const matches=available.filter(t=>t.title===title);
+        if(matches.length>1){ toast('같은 제목이 있습니다. 목록에서 골라 주세요.'); return; }
+        if(matches.length){ link(matches[0].id); return; }
+        if(state.tasks.some(t=>ids.has(t.id)&&t.title===title)){ toast('이미 목표에 있습니다.'); return; }
+        const id=uid(), now=Date.now();
+        state.tasks.push({id,title,status:'next',notes:'',tags:[],priority:4,projectId:'',due:null,dueTime:null,
+          repeat:null,estimate:null,weight:null,subtasks:[],block:null,createdAt:now,updatedAt:now,completedAt:null});
+        link(id);
+      };
+      filter(); input.focus();
+    };
+  }
+
+
+  // 필기 데이터는 일반 할 일을 저장할 때마다 전체가 전송되지 않도록 별도 보관한다.
+  let diaryDB, diaryPage=null, diaryResize;
+  const unsavedInk=new Map();
+  const inkPrefix='flowdo.diary.ink.v1:';
+  function diaryOwner(){ return authUser?.id || lastAuth()?.id || 'local'; }
+  function openDiaryDB(){
+    if(!diaryDB) diaryDB=new Promise((resolve,reject)=>{
+      const open=indexedDB.open('flowdo.diary.v1',1);
+      open.onupgradeneeded=()=>{
+        const store=open.result.createObjectStore('ink',{keyPath:['page','id']});
+        store.createIndex('page','page');
+      };
+      open.onsuccess=()=>{
+        open.result.onversionchange=()=>{ open.result.close(); diaryDB=null; };
+        resolve(open.result);
+      };
+      open.onerror=()=>reject(open.error);
+    }).catch(err=>{diaryDB=null; throw err;});
+    return diaryDB;
+  }
+  function diaryStorage(key,changes){
+    if(!window.indexedDB){
+      const name=inkPrefix+key;
+      const rows=JSON.parse(localStorage.getItem(name)||'[]');
+      if(!changes) return rows;
+      const map=new Map(rows.map(item=>[item.id,item]));
+      for(const {id,value} of changes) value?map.set(id,value):map.delete(id);
+      localStorage.setItem(name,JSON.stringify([...map.values()]));
+      return;
+    }
+    return openDiaryDB().then(db=>new Promise((resolve,reject)=>{
+      const tx=db.transaction('ink',changes?'readwrite':'readonly');
+      const store=tx.objectStore('ink');
+      let request;
+      if(changes){
+        for(const {id,value} of changes){
+          if(value) store.put({page:key,id,value});
+          else store.delete([key,id]);
+        }
+      }else request=store.index('page').getAll(key);
+      tx.oncomplete=()=>resolve(request?.result.map(row=>row.value));
+      tx.onabort=()=>reject(tx.error);
+    }));
+  }
+  // 별도 백업에는 이 계정의 지면만 담는다. 복원은 기존 필기와 겹치지 않는 항목만 추가한다.
+  async function diaryArchive(owner,restore){
+    const prefix=owner+':';
+    let added=0;
+    if(!window.indexedDB){
+      const pages=new Map();
+      for(let i=0;i<localStorage.length;i++){
+        const name=localStorage.key(i);
+        if(!name.startsWith(inkPrefix+prefix)) continue;
+        const key=name.slice((inkPrefix+prefix).length);
+        pages.set(key,diaryStorage(prefix+key));
+      }
+      if(!restore) return [...pages].flatMap(([key,items])=>items.map(value=>({key,value})));
+      const pending=new Map();
+      for(const {key,value} of restore){
+        if(pages.get(key)?.some(item=>item.id===value.id)) continue;
+        if(!pending.has(key)) pending.set(key,[]);
+        pending.get(key).push({id:value.id,value});
+        added++;
+      }
+      for(const [key,changes] of pending) diaryStorage(prefix+key,changes);
+      return added;
+    }
+    const db=await openDiaryDB();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('ink',restore?'readwrite':'readonly');
+      const store=tx.objectStore('ink'), index=store.index('page');
+      const range=IDBKeyRange.bound(prefix,prefix+'\uffff');
+      const request=restore?index.getAllKeys(range):index.getAll(range);
+      if(restore) request.onsuccess=()=>{
+        const existing=new Set(request.result.map(([page,id])=>page+':'+id));
+        for(const {key,value} of restore){
+          const page=prefix+key,id=value.id;
+          if(existing.has(page+':'+id)) continue;
+          store.add({page,id,value});
+          added++;
+        }
+      };
+      tx.oncomplete=()=>resolve(restore?added:request.result.map(({page,value})=>({key:page.slice(prefix.length),value})));
+      tx.onabort=()=>reject(tx.error);
+    });
+  }
+  async function exportDiaryInk(){
+    const owner=diaryOwner();
+    try{
+      const rows=await diaryArchive(owner);
+      if(owner!==diaryOwner()) return;
+      const items=new Map(rows.map(row=>[row.key+':'+row.value.id,row]));
+      // 저장 공간 오류가 난 경우에도 아직 메모리에 있는 변경을 내보낼 수 있다.
+      for(const page of unsavedInk.values()){
+        if(!page.key.startsWith(owner+':')) continue;
+        const key=page.key.slice(owner.length+1);
+        for(const {id,value} of page.dirty.values()){
+          if(value) items.set(key+':'+id,{key,value}); else items.delete(key+':'+id);
+        }
+      }
+      if(!items.size){ toast('내보낼 필기와 스티커가 없습니다.'); return; }
+      downloadJson('teum-ink',{format:'teum.diary.ink.v1',rows:[...items.values()]});
+    }catch(err){ alert('필기를 불러오지 못했습니다. 저장 공간을 확인한 후 다시 시도해 주세요.'); }
+  }
+  async function importDiaryInk(e){
+    const file=e.target.files[0]; if(!file) return;
+    e.target.value='';
+    const owner=diaryOwner();
+    let rows;
+    try{ rows=diaryBackupRows(JSON.parse(await file.text()),[...diaryEmoji,...Object.keys(diaryArt)]); }catch(_){}
+    if(!rows?.length){ alert('유효한 다이어리 필기 백업 파일을 선택해 주세요.'); return; }
+    if(diaryOwner()!==owner) return;
+    if([...unsavedInk.keys()].some(key=>key.startsWith(owner+':'))){ alert('저장되지 않은 필기가 있습니다. 먼저 저장을 다시 시도해 주세요.'); return; }
+    if(!confirm(`${new Set(rows.map(r=>r.key)).size}개 지면의 필기와 스티커를 가져올까요? 이미 있는 항목은 그대로 둡니다.`)) return;
+    try{
+      const count=await diaryArchive(owner,rows);
+      if(diaryOwner()!==owner) return;
+      diaryPage=null;
+      if(currentView==='diary') renderDiary();
+      toast(count?`필기와 스티커 ${count}개를 가져왔습니다.`:'이미 저장된 필기와 스티커입니다.');
+    }catch(err){ alert('필기 복원 실패. 저장 공간을 확인한 후 다시 시도해 주세요.'); }
+  }
+  function saveDiaryInk(page,changes){
+    for(const change of changes) page.dirty.set(change.id,change);
+    unsavedInk.set(page.key,page);
+    const batch=[...page.dirty.values()];
+    const failed=()=>{
+      toast('필기 저장 실패. 다시 시도해 주세요.');
+      if(page===diaryPage) $('.diary')?.classList.add('ink-error');
+    };
+    const saved=()=>{
+      for(const item of batch) if(page.dirty.get(item.id)===item) page.dirty.delete(item.id);
+      if(!page.dirty.size){
+        unsavedInk.delete(page.key);
+        if(page===diaryPage) $('.diary')?.classList.remove('ink-error');
+      }
+    };
+    try{
+      const result=diaryStorage(page.key,batch);
+      if(result) result.then(saved,failed);
+      else saved(); // localStorage는 반환할 때 이미 저장이 끝났다.
+    }catch(err){ failed(); }
+  }
+  function diaryHelp(){
+    diaryPopup(`<h2>필기 사용법</h2>
+      <p>펜이나 형광펜을 고른 후 양쪽 페이지에 쓰세요. 색상 버튼에서 굵기와 손가락 필기를 설정할 수 있습니다.</p>
+      <p>스티커를 고르고 원하는 곳을 누르세요. 선택 도구로 스티커를 옮기거나 크기와 각도를 바꿀 수 있습니다. 지우개는 획이나 스티커를 지웁니다.</p>
+      <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
+      <p>필기와 스티커는 이 기기의 브라우저에만 저장됩니다. 기기를 옮기려면 설정의 ‘필기 내보내기’와 ‘필기 가져오기’를 이용하세요.</p>`,'diary-menu diary-help');
+  }
+  function mountDiaryInk(book,periodKey){
+    const key=diaryOwner()+':'+periodKey;
+    diaryResize?.disconnect();
+    const sheets=[...book.querySelectorAll('.diary-sheet')];
+    const layers=sheets.map(sheet=>{
+      const layer=el('<svg class="diary-ink" viewBox="0 0 724 912" preserveAspectRatio="none" aria-hidden="true"></svg>');
+      sheet.appendChild(layer);
+      return layer;
+    });
+    const q=sel=>book.querySelector(sel);
+    const buttons=[...book.querySelectorAll('[data-tool]')];
+    const status=el('<button class="diary-retry">필기 저장 다시 시도</button>');
+    book.appendChild(status);
+    let pendingSticker='', selected='', marker=diaryPen.tool==='marker';
+    if(diaryPen.tool==='sticker') diaryPen.tool='select';
+    const page=unsavedInk.get(key) || (diaryPage?.key===key && diaryPage.ready ? diaryPage :
+      {key,items:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
+    diaryPage=page;
+    status.onclick=()=>{ if(page.ready) saveDiaryInk(page,[]); else renderDiary(); };
+    if(page.dirty.size) saveDiaryInk(page,[]);
+    const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
+    const svgNS='http://www.w3.org/2000/svg';
+    const nodes=new Map();
+    // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
+    function positionSticker(node,item){
+      const rect=layers[item.side].getBoundingClientRect();
+      const ratio=rect.width && rect.height?Math.sqrt((rect.height/912)/(rect.width/724)):1;
+      node.setAttribute('transform',`translate(${item.x} ${item.y}) scale(${ratio} ${1/ratio}) rotate(${item.angle})`);
+    }
+    if(window.ResizeObserver){
+      diaryResize=new ResizeObserver(()=>{
+        if(!current()) return;
+        for(const item of page.items.values()){
+          const node=nodes.get(item.id);
+          if(item.emoji && node && diaryGesture?.id!==item.id) positionSticker(node,item);
+        }
+      });
+      sheets.forEach(sheet=>diaryResize.observe(sheet));
+    }
+    function paint(item){
+      const sticker=!!item.emoji;
+      const art=sticker && Object.prototype.hasOwnProperty.call(diaryArt,item.emoji);
+      let node=nodes.get(item.id);
+      if(!node){
+        node=document.createElementNS(svgNS,art?'use':sticker?'text':'path');
+        node.dataset.id=item.id;
+        nodes.set(item.id,node);
+      }
+      if(sticker){
+        if(art){
+          node.setAttribute('href','#'+item.emoji);
+          for(const attr of ['x','y']) node.setAttribute(attr,-item.size/2);
+          for(const attr of ['width','height']) node.setAttribute(attr,item.size);
+        }else{
+          node.textContent=item.emoji;
+          node.setAttribute('font-size',item.size);
+          node.setAttribute('text-anchor','middle');
+          node.setAttribute('y','.34em');
+        }
+        positionSticker(node,item);
+      }else{
+        node.setAttribute('d',diaryPath(item.points));
+        node.setAttribute('fill','none');
+        node.setAttribute('stroke',item.color);
+        node.setAttribute('stroke-width',item.width);
+        node.setAttribute('stroke-linecap','round');
+        node.setAttribute('stroke-linejoin','round');
+        if(item.marker) node.setAttribute('opacity','0.45');
+      }
+      node.classList.toggle('chosen',selected===item.id);
+      if(node.parentNode!==layers[item.side]) layers[item.side].appendChild(node);
+    }
+    function renderTools(){
+      book.dataset.tool=diaryPen.tool;
+      for(const b of buttons){
+        const t=b.dataset.tool;
+        if(['select','pen','marker','eraser','sticker'].includes(t)) b.setAttribute('aria-pressed',String(t===diaryPen.tool));
+        b.disabled=!page.ready || ((t==='undo'||t==='redo')&&!page[t].length);
+      }
+      q('[data-tool=color] i').style.background=marker?diaryPen.marker:diaryPen.pen;
+    }
+    function refresh(){
+      nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
+      [...page.items.values()].sort((a,b)=>a.at-b.at).forEach(paint);
+      renderTools();
+    }
+    function apply(batch,reverse=false){
+      const changes=[];
+      for(const step of batch){
+        const value=reverse?step.before:step.after;
+        if(value){
+          page.items.set(step.id,value);
+          paint(value);
+        }else{
+          page.items.delete(step.id);
+          nodes.get(step.id)?.remove();
+          nodes.delete(step.id);
+        }
+        changes.push({id:step.id,value});
+      }
+      saveDiaryInk(page,changes);
+      // 지운 획을 되살릴 때만 그리기 순서를 복원한다. 평소에는 수정한 획만 갱신한다.
+      if(reverse && batch.some(step=>!step.after)) refresh();
+      else renderTools();
+    }
+    function commit(batch){
+      if(!batch.length) return;
+      page.redo.length=0;
+      page.undo.push(batch);
+      if(page.undo.length>60) page.undo.shift();
+      apply(batch);
+    }
+    function setTool(t){
+      if(selected) nodes.get(selected)?.classList.remove('chosen');
+      selected=''; pendingSticker='';
+      diaryPen.tool=t;
+      if(t==='pen'||t==='marker') marker=t==='marker';
+      renderTools();
+    }
+    function showPalette(){
+      const colors=marker?['#f8d439','#ef9384','#89c9aa','#88bbef','#bd99ed']:['#173864','#264dbe','#37785a','#ad483c','#805183'];
+      const popup=diaryPopup(`<div class="diary-colors">${colors.map((c,i)=>`<button aria-label="${(marker?['노랑','주황','초록','파랑','보라']:['남색','파랑','초록','적갈색','보라'])[i]}" data-color="${c}"><i style="background:${c}"></i></button>`).join('')}</div>
+        <div class="diary-widths">${[1.5,2.5,4.5].map((w,i)=>`<button data-width="${w}" aria-label="${['가늘게','보통','굵게'][i]}"><i style="height:${w}px"></i></button>`).join('')}</div>
+        <label><input type="checkbox" ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>`,'diary-palette');
+      const tool=marker?'marker':'pen';
+      const update=()=>{
+        popup.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color===diaryPen[tool] || +b.dataset.width===diaryPen.width)));
+        setTool(tool);
+      };
+      popup.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+        if(b.dataset.color) diaryPen[tool]=b.dataset.color;
+        else diaryPen.width=+b.dataset.width;
+        update();
+      });
+      popup.querySelector('input').onchange=e=>{diaryPen.finger=e.target.checked;};
+      update();
+    }
+    function showSticker(id){
+      selected=id; nodes.get(id)?.classList.add('chosen');
+      const popup=diaryPopup(`<button aria-label="작게">−</button><button aria-label="크게">＋</button>
+        <button aria-label="회전">↻</button><button aria-label="스티커 삭제">${svgIco('trash')}</button>`,'diary-sticker-edit');
+      popup.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{
+        const before=page.items.get(id);
+        if(!before) return;
+        const after={...before};
+        if(i<2) after.size=Math.min(150,Math.max(28,after.size+(i?10:-10)));
+        if(i===2) after.angle=(after.angle+15)%360;
+        commit([{id,before,after:i===3?null:after}]);
+        if(i===3){ popup.remove(); selected=''; }
+      });
+    }
+    book.addEventListener('click',e=>{
+      if(selected && !e.target.closest('.diary-sticker-edit,.diary-ink')){
+        nodes.get(selected)?.classList.remove('chosen');
+        selected='';
+      }
+    },true);
+    buttons.forEach(b=>b.onclick=()=>{
+      const t=b.dataset.tool;
+      if(t==='undo'||t==='redo'){
+        const batch=page[t].pop();
+        if(!batch) return;
+        page[t==='undo'?'redo':'undo'].push(batch);
+        apply(batch,t==='undo');
+      }else if(t==='color') showPalette();
+      else if(t==='sticker'){
+        const art=Object.entries(diaryArt).map(([id,name])=>`<button data-art="${id}" aria-label="${name} 스티커"><svg aria-hidden="true"><use href="#${id}"></use></svg></button>`).join('');
+        const emoji=diaryEmoji.map(s=>`<button>${s}</button>`).join('');
+        const popup=diaryPopup(`<small>스티커</small><div class="diary-art">${art}</div>
+          <small>이모티콘</small><div class="diary-stickers">${emoji}</div>`,'diary-decor');
+        popup.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
+          setTool('sticker'); pendingSticker=btn.dataset.art||btn.textContent; popup.remove();
+          toast('붙일 곳을 누르세요.');
+        });
+      }else if((t==='pen'||t==='marker')&&t===diaryPen.tool) showPalette();
+      else setTool(t);
+    });
+    function down(e,side){
+      if(!current() || !page.ready || diaryGesture || e.button!==0) return;
+      const tool=diaryPen.tool;
+      if(e.pointerType==='touch' && !diaryPen.finger && !['select','sticker'].includes(tool)) return;
+      const layer=layers[side], rect=layer.getBoundingClientRect();
+      if(!rect.width||!rect.height) return;
+      const point=diaryPoint(rect,e.clientX,e.clientY);
+      const [x,y]=point;
+      const before=page.items.get(e.target.dataset.id);
+      if(tool==='select'&&!before?.emoji) return;
+      if(selected && selected!==before?.id) nodes.get(selected)?.classList.remove('chosen');
+      e.preventDefault();
+      q('.diary-popup')?.remove();
+      layer.setPointerCapture?.(e.pointerId);
+      const id=tool==='select'?before.id:uid();
+      const g=diaryGesture={id,side,tool,pointer:e.pointerId,rect,removed:new Map(),start:point};
+      if(tool==='eraser') erase(g,e.target);
+      else if(tool==='select'){ g.before=before; g.item={...before}; }
+      else if(tool==='sticker') g.item={id,side,x,y,emoji:pendingSticker,size:59,angle:0,at:Date.now()};
+      else g.item={id,side,points:[point],width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at:Date.now()};
+      if(g.item) paint(g.item);
+    }
+    function erase(g,node){
+      const id=node?.dataset?.id;
+      if(!id||!page.items.has(id)) return;
+      g.removed.set(id,{id,before:page.items.get(id),after:null});
+      // WebKit에서 터치가 끝나기 전에 대상을 제거하면 pointerup 대신 취소가 들어온다.
+      node.style.opacity='0';
+    }
+    function move(e){
+      const g=diaryGesture;
+      if(!g || g.pointer!==e.pointerId || !current()) return;
+      if(g.tool==='eraser'){
+        erase(g,document.elementFromPoint?.(e.clientX,e.clientY));
+        return;
+      }
+      if(g.item.emoji){
+        for(let i=0;i<layers.length;i++){
+          const r=layers[i].getBoundingClientRect();
+          if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) continue;
+          const [x,y]=diaryPoint(r,e.clientX,e.clientY);
+          g.item.side=i;
+          g.item.x=Math.min(708,Math.max(16,x+(g.before?g.before.x-g.start[0]:0)));
+          g.item.y=Math.min(896,Math.max(16,y+(g.before?g.before.y-g.start[1]:0)));
+          break;
+        }
+      }else{
+        const samples=e.getCoalescedEvents?.()||[];
+        for(const ev of samples.length?samples:[e]){
+          const point=diaryPoint(g.rect,ev.clientX,ev.clientY);
+          const last=g.item.points[g.item.points.length-1];
+          if(Math.hypot(point[0]-last[0],point[1]-last[1])>=0.65) g.item.points.push(point);
+        }
+      }
+      paint(g.item);
+    }
+    function up(e){
+      const g=diaryGesture;
+      if(!g || g.pointer!==e.pointerId || !current()) return;
+      if(e.type==='pointerup') move(e);
+      diaryGesture=null;
+      if(e.type!=='pointerup'){ refresh(); return; }
+      if(g.tool==='eraser'){ commit([...g.removed.values()]); return; }
+      if(!g.before || g.before.x!==g.item.x || g.before.y!==g.item.y || g.before.side!==g.item.side)
+        commit([{id:g.id,before:g.before,after:g.item}]);
+      if(g.item.emoji){setTool('select'); showSticker(g.id);}
+    }
+    layers.forEach((layer,i)=>{
+      layer.addEventListener('pointerdown',e=>down(e,i));
+      layer.addEventListener('pointermove',move);
+      for(const type of ['pointerup','pointercancel','lostpointercapture']) layer.addEventListener(type,up);
+      layer.onclick=e=>e.stopPropagation();
+    });
+    renderTools();
+    if(page.ready){ refresh(); return; }
+    function loaded(items){
+      if(!current()) return;
+      for(const item of items) page.items.set(item.id,item);
+      page.ready=true;
+      refresh();
+    }
+    function failed(){
+      if(!current()) return;
+      book.classList.add('ink-error');
+      status.textContent='필기 다시 불러오기';
+    }
+    try{
+      const result=diaryStorage(key);
+      if(Array.isArray(result)) loaded(result);
+      else result.then(loaded,failed);
+    }catch(err){failed();}
+  }
+
+
 
   // ---------- Time-box (Plan) view ----------
   let planDate = todayStr();
@@ -1292,17 +2052,34 @@
   }
 
   // -- TOP 3 priorities (per day) --
-  function top3Map(){ if(!state.top3) state.top3={}; return state.top3; }
-  function getTop3(){ return (top3Map()[planDate]||[null,null,null]).slice(0,3); }
-  function setTop3Slot(i,id){
-    const m=top3Map(); const arr=(m[planDate]||[null,null,null]).slice(0,3);
-    for(let k=0;k<3;k++) if(arr[k]===id) arr[k]=null;
-    arr[i]=id; m[planDate]=arr;
-    const t=state.tasks.find(x=>x.id===id);
-    if(t){ if(t.priority>2)t.priority=2; if(!t.due)t.due=planDate; t.updatedAt=Date.now(); }
-    save(); renderPlan();
+  function getTop3(ds=planDate){
+    const slots=state.top3[ds]||[];
+    // 없는 할 일의 자리는 비워 둔다. 삭제 실행 취소 전까지 원래 참조는 보존한다.
+    return [0,1,2].map(i=>slots[i] && slots.indexOf(slots[i])===i && state.tasks.some(t=>t.id===slots[i])?slots[i]:null);
   }
-  function clearTop3Slot(i){ const m=top3Map(); const arr=(m[planDate]||[null,null,null]).slice(0,3); arr[i]=null; m[planDate]=arr; save(); renderPlan(); }
+  function writeTop3(ds,slots){
+    state.top3[ds]=slots;
+    state.top3UpdatedAt[ds]=Math.max(Date.now(),(state.top3UpdatedAt[ds]||0)+1);
+  }
+  function setTop3Slot(i,id,ds=planDate){
+    const t=state.tasks.find(x=>x.id===id);
+    if(!t) return;
+    const arr=getTop3(ds);
+    for(let k=0;k<3;k++) if(arr[k]===id) arr[k]=null;
+    arr[i]=id;
+    writeTop3(ds,arr);
+    if(t.priority>2 || !t.due){
+      if(t.priority>2) t.priority=2;
+      if(!t.due) t.due=ds;
+      t.updatedAt=Date.now();
+    }
+    save(); render();
+  }
+  function clearTop3Slot(i,ds=planDate){
+    const arr=getTop3(ds); arr[i]=null;
+    writeTop3(ds,arr);
+    save(); render();
+  }
   function renderTop3(){
     const box=$('#top3'); box.innerHTML=''; const arr=getTop3();
     for(let i=0;i<3;i++){
@@ -1359,8 +2136,8 @@
     const t=state.tasks.find(x=>x.id===id); if(!t) return;
     let ch=false;
     if(t.block){ t.block=null; ch=true; }
-    const arr=top3Map()[planDate];
-    if(arr){ for(let k=0;k<arr.length;k++) if(arr[k]===id){ arr[k]=null; ch=true; } }
+    const arr=getTop3();
+    if(arr.includes(id)){ writeTop3(planDate,arr.map(x=>x===id?null:x)); ch=true; }
     if(ch){ t.updatedAt=Date.now(); save(); renderPlan(); }
   }
   function addPoolGroup(pool,label,list){
@@ -1818,7 +2595,7 @@
     $('#ev-note').textContent=once?'기간 일정은 시작일~종료일의 모든 날에 표시됩니다. 종일이면 시간 없이 상단에 표시됩니다.'
       :"월 단위는 시작일의 '일(日)'에 반복됩니다. 캘린더·스케줄표에 자동 표시됩니다.";
   }
-  function openEvent(id,presetFreq){
+  function openEvent(id,presetFreq,presetDate){
     editingEventId=(typeof id==='string')?id:null;
     const ev=editingEventId?(state.events||[]).find(x=>x.id===editingEventId):null;
     const freq=ev?(ev.freq||'weekly'):(presetFreq||'weekly');
@@ -1833,7 +2610,7 @@
     $('#ev-freq').value=freq;
     $('#ev-interval').value=ev?String(ev.interval||1):'1';
     document.querySelectorAll('#evDays button').forEach(b=>b.classList.toggle('sel', ev&&ev.days?ev.days.includes(+b.dataset.d):false));
-    const sd=ev?ev.startDate:planDate;
+    const sd=ev?ev.startDate:(presetDate||planDate);
     $('#ev-monthmode').value=ev?(ev.monthMode||'date'):'date';
     $('#ev-ordinal').value=ev&&ev.ordinal!=null?String(ev.ordinal):String(Math.min(5,Math.ceil(new Date((sd)+'T00:00:00').getDate()/7)));
     $('#ev-weekday').value=ev&&ev.weekday!=null?String(ev.weekday):String(new Date((sd)+'T00:00:00').getDay());
@@ -1866,7 +2643,7 @@
       if(!state.events) state.events=[];
       if(editingEventId){ const ex=state.events.find(x=>x.id===editingEventId); if(ex){ Object.assign(ex,data); ex.updatedAt=Date.now(); } }
       else state.events.push({id:uid(),...data,updatedAt:Date.now()});
-      save(); $('#eventOverlay').classList.remove('show'); renderPlan(); return;
+      save(); $('#eventOverlay').classList.remove('show'); render(); return;
     }
     const interval=Math.max(1,+$('#ev-interval').value||1);
     const days=[...document.querySelectorAll('#evDays button.sel')].map(b=>+b.dataset.d);
@@ -1887,7 +2664,7 @@
     if(!state.events) state.events=[];
     if(editingEventId){ const ev=state.events.find(x=>x.id===editingEventId); if(ev){ Object.assign(ev,data); ev.updatedAt=Date.now(); } }
     else state.events.push({id:uid(),...data,updatedAt:Date.now()});
-    save(); $('#eventOverlay').classList.remove('show'); renderPlan();
+    save(); $('#eventOverlay').classList.remove('show'); render();
   }
 
   // ---------- Sidebar counts/nav ----------
@@ -2017,7 +2794,16 @@
     const data={title,notes:$('#f-notes').value.trim(),status:$('#f-status').value,
       projectId:$('#f-project').value,due,dueTime:due?($('#f-duetime').value||null):null,repeat:$('#f-repeat').value||null,tags,priority:selectedPrio,weight:selectedWeight,
       estimate:(+$('#f-estimate').value||null),block,subtasks};
-    if(editingId){ const t=state.tasks.find(x=>x.id===editingId); const due=t.due,status=t.status; Object.assign(t,data); clearTodayUndoIfChanged(t,due,status); t.updatedAt=Date.now(); }
+    if(editingId){
+      const t=state.tasks.find(x=>x.id===editingId);
+      const due=t.due,status=t.status;
+      // 완료한 할 일의 제목만 바꿔도 완료가 풀리는 것을 막는다.
+      if(isDone(t)){
+        if(data.status===(t._prev||'next')) data.status='done';
+        else t.completedAt=null;
+      }
+      Object.assign(t,data); clearTodayUndoIfChanged(t,due,status); t.updatedAt=Date.now();
+    }
     else { state.tasks.push({id:uid(),...data,createdAt:Date.now(),updatedAt:Date.now(),completedAt:null}); }
     save(); closeTask(); render();
   }
@@ -2289,6 +3075,7 @@
         <strong style="flex:1;text-align:center">${rangeLabel} 주간</strong>
         <button class="btn sm" id="wrNext">›</button>
         <button class="btn sm" id="wrThis">이번 주</button>
+        <button class="btn sm" id="wrDiary">다이어리</button>
       </div>
       <div class="rv-headline"><div class="big">${headline}</div><div class="sub">작은 틈이 모여 의미 있는 진전이 됩니다.</div></div>
       <div class="rv-stats">
@@ -2303,6 +3090,7 @@
       <div class="rv-sec"><h3>${svgIco('note')} 이번 주 회고</h3><textarea id="wrNote" rows="3" placeholder="무엇이 잘 됐고, 다음 주엔 무엇을 바꿔볼까요?">${esc(note)}</textarea></div>
     </div>`);
     content.appendChild(wrap);
+    wrap.querySelector('#wrDiary').onclick=()=>goDiary(ws,'week');
     wrap.querySelector('#wrPrev').onclick=()=>{ weekReviewStart=addDaysDS(weekReviewStart,-7); renderWeekReview(); };
     wrap.querySelector('#wrNext').onclick=()=>{ weekReviewStart=addDaysDS(weekReviewStart,7); renderWeekReview(); };
     wrap.querySelector('#wrThis').onclick=()=>{ weekReviewStart=startOfWeekDS(todayStr()); renderWeekReview(); };
@@ -2366,6 +3154,11 @@
         <p>할 일을 쌓는 앱이 아니라, <b>가진 시간을 가장 잘 쓰도록</b> 돕는 앱이에요. 아래 흐름을 따라가 보세요.</p>
       </div>
       <div class="guide-steps"></div>
+      <div class="guide-card"><h3>다이어리</h3>
+        <p class="note">월간과 주간에서 날짜를 누르면 일간 시간표가 열립니다. 요일 옆 ＋나 빈 시간대를 눌러 일정과 할 일을 추가하세요.</p>
+        <p class="note">월간과 주간 목표에는 기존 할 일을 연결하거나 새로 입력할 수 있습니다. 일간 목표는 타임박스의 TOP 3와 같습니다. 목표에서 빼도 할 일은 남습니다.</p>
+        <p class="note">펜을 선택하면 양쪽 페이지에 쓸 수 있습니다. 선택 도구로 돌아가면 목표를 체크하거나 스티커를 옮길 수 있습니다. 필기와 스티커는 현재 기기에만 저장됩니다.</p>
+      </div>
       <div class="guide-card">
         <h3>${svgIco('next')} 빠른 추가 문법</h3>
         <p class="note">입력창에서 한 줄로:</p>
@@ -2409,7 +3202,28 @@
       const rmSet=new Set(removed.map(x=>x.id));
       return { kept:arr.filter(x=>!rmSet.has(x.id)), removed, firstId };
     };
-    const td=dedupe(state.tasks||[], x=>['T',x.title||'',x.status,x.notes||'',(x.tags||[]).join(','),x.due||''].join('|'));
+    const taskKey=x=>['T',x.title||'',x.status,x.notes||'',(x.tags||[]).join(','),x.due||''].join('|');
+    const td=dedupe(state.tasks||[],taskKey);
+    // 중복 정리 전의 할 일을 목표로 선택해 두었으면 남은 원본으로 연결을 옮긴다.
+    if(td.removed.length){
+      const remap=new Map(td.removed.map(t=>[t.id,td.firstId[taskKey(t)]]));
+      for(const [ds,slots] of Object.entries(state.top3)){
+        if(!Array.isArray(slots) || !slots.some(id=>remap.has(id))) continue;
+        const ids=slots.map(id=>remap.get(id)||id);
+        writeTop3(ds,ids.map((id,i)=>ids.indexOf(id)===i?id:null));
+      }
+      for(const [group,field] of [['weeklyGoals','week'],['monthlyGoals','month']]){
+        const kept=state[group].filter(g=>!remap.has(g.taskId));
+        const existing=new Set(kept.map(g=>g.id));
+        for(const g of state[group]){
+          if(!remap.has(g.taskId)) continue;
+          state.deletions[g.id]=Math.max(Date.now(),g.updatedAt||0);
+          const goal=diaryGoal(field,g[field],remap.get(g.taskId));
+          if(!existing.has(goal.id)){ kept.push(goal); existing.add(goal.id); }
+        }
+        state[group]=kept;
+      }
+    }
     const pd=dedupe(state.projects||[], x=>['P',x.name||'',x.color||''].join('|'));
     const md=dedupe(state.memos||[], x=>['M',x.title||'',x.body||'',x.folderId||''].join('|'));
     const fd=dedupe(state.folders||[], x=>['F',x.name||''].join('|'));
@@ -2695,6 +3509,7 @@
   // 스냅샷 목록·복원 (서버 :snap: 행). 접근 실패 시 정책 확장 안내.
   async function renderSnapBox(box){
     if(!supa || !authUser || authUser._offline){ box.textContent='자동 스냅샷: 로그인·온라인 상태에서 주 1회 저장됩니다.'; return; }
+    const account=syncKey();
     try{
       const {data,error}=await supa.from('flowdo').select('id').like('id', syncKey()+':snap:%');
       if(error) throw error;
@@ -2708,6 +3523,7 @@
           if(!confirm(`${d} 시점 스냅샷으로 복원할까요?\n현재 데이터는 병합 없이 교체되고 모든 기기에 반영됩니다.`)) return;
           try{
             const {data:row,error:e2}=await supa.from('flowdo').select('data').eq('id',id).maybeSingle();
+            if(account!==syncKey()) return;
             if(e2||!row||!row.data) throw (e2||new Error('스냅샷 없음'));
             state=migrate(row.data); save(); render(); toast(`${d} 스냅샷으로 복원했습니다.`);
           }catch(err){ alert('복원 실패: '+(err.message||err)); }
@@ -2727,19 +3543,31 @@
       </div>
       <div class="note">‘중복 정리’: 제목·내용이 완전히 같은 할 일·메모·프로젝트·일정을 하나만 남기고 정리합니다(동기화로 생긴 중복 제거).</div>
       <input type="file" id="impFile" accept="application/json" style="display:none">
+      <strong>다이어리 필기와 스티커</strong>
+      <div class="note">필기와 스티커는 이 브라우저에만 저장되며 일반 JSON 백업과 계정 동기화에서 제외됩니다. 기기를 옮기기 전에 따로 내보내세요.</div>
+      <div class="row">
+        <button class="btn" id="expInk">필기 내보내기</button>
+        <button class="btn" id="impInk">필기 가져오기</button>
+        <input type="file" id="inkFile" accept=".json,application/json" hidden>
+      </div>
     </div>`);
     card.querySelector('#exp').onclick=exportJson;
     card.querySelector('#imp').onclick=()=>card.querySelector('#impFile').click();
     card.querySelector('#impFile').onchange=importJson;
+    card.querySelector('#expInk').onclick=exportDiaryInk;
+    card.querySelector('#impInk').onclick=()=>card.querySelector('#inkFile').click();
+    card.querySelector('#inkFile').onchange=importDiaryInk;
     card.querySelector('#dedup').onclick=()=>{ const n=dedupeState(); toast(n?`중복 ${n}개를 정리했습니다.`:'중복 항목이 없습니다.'); };
-    card.querySelector('#rst').onclick=()=>{ if(confirm('모든 로컬 데이터를 초기화할까요?')){ state=defaultState(); save(); render(); } };
+    card.querySelector('#rst').onclick=()=>{ if(confirm('앱 데이터를 초기화할까요? 다이어리 필기와 스티커는 유지합니다.')){ state=defaultState(); save(); render(); } };
     return card;
   }
 
-  function exportJson(){
-    const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});
+  function exportJson(){ downloadJson('teum',state); }
+  function downloadJson(name,data){
+    const blob=new Blob([JSON.stringify(data,null,name==='teum'?2:0)],{type:'application/json'});
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
-    a.download=`teum-${todayStr()}.json`; a.click();
+    a.download=`${name}-${todayStr()}.json`; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   }
   function importJson(e){
     const f=e.target.files[0]; if(!f) return;
@@ -2749,11 +3577,12 @@
   // ---------- 데이터 다이어트(보관함) + 자동 스냅샷 ----------
   const ARC_KEY='flowdo.archive.v1';
   const EVENT_KEEP_MONTHS=60; // 일정 보관 기준: 종료 후 5년
-  function loadArchive(){ try{ const a=JSON.parse(localStorage.getItem(ARC_KEY))||{}; return {tasks:a.tasks||[],sessions:a.sessions||[],events:a.events||[],pendingSync:!!a.pendingSync}; }catch(_){ return {tasks:[],sessions:[],events:[]}; } }
-  function saveArchive(a){ try{ localStorage.setItem(ARC_KEY, JSON.stringify(a)); }catch(err){ console.warn('보관함 저장 실패',err); } }
+  function loadArchive(){ try{ const a=JSON.parse(localStorage.getItem(accountKey(ARC_KEY)))||{}; return {tasks:a.tasks||[],sessions:a.sessions||[],events:a.events||[],pendingSync:!!a.pendingSync}; }catch(_){ return {tasks:[],sessions:[],events:[]}; } }
+  function saveArchive(a){ try{ localStorage.setItem(accountKey(ARC_KEY), JSON.stringify(a)); }catch(err){ console.warn('보관함 저장 실패',err); } }
   // 완료 후 N개월 지난 할 일·세션 + 종료 후 5년 지난 일정 → 보관함으로 이동 + tombstone(타 기기에서도 제거).
   function archiveSweep(){
     const mo=state.settings.keepMonths;
+    let changed=false;
     if(mo>0){
       const cutoff=parseDS(addMonthsDS(todayStr(), -mo)).getTime();
       const evCut=addMonthsDS(todayStr(), -EVENT_KEEP_MONTHS);
@@ -2764,6 +3593,7 @@
         const seenS=new Set(arc.sessions.map(s=>s.id)); sp.arcSessions.forEach(s=>{ if(!seenS.has(s.id)) arc.sessions.push(s); });
         const seenE=new Set(arc.events.map(e=>e.id)); sp.arcEvents.forEach(e=>{ if(!seenE.has(e.id)) arc.events.push(e); });
         arc.pendingSync=true; saveArchive(arc);
+        changed=true;
         state.tasks=sp.keepTasks; state.sessions=sp.keepSessions; state.events=sp.keepEvents;
         if(!state.deletions)state.deletions={};
         const now=Date.now();
@@ -2771,8 +3601,11 @@
       }
     }
     // tombstone은 12개월 지나면 정리(1년 이상 오프라인 기기의 부활 위험은 수용 — 보관함이 원본 보존)
+    const before=Object.keys(state.deletions).length;
     state.deletions=pruneTombstones(state.deletions, Date.now()-365*86400000);
-    save();
+    // 앱을 열기만 한 기기의 시각으로 다른 기기의 변경을 덮지 않도록 한다.
+    if(changed || Object.keys(state.deletions).length!==before) save();
+    else localStorage.setItem(accountKey(LS_KEY),JSON.stringify(state));
     pushArchive();
   }
   // 서버 보관함(:arc 행) — id 합집합 업로드. RLS 정책이 접미사 행을 허용해야 함(README 참조).
@@ -2782,12 +3615,14 @@
     try{
       const id=syncKey()+':arc';
       const {data,error}=await supa.from('flowdo').select('data').eq('id',id).maybeSingle();
+      if(id!==syncKey()+':arc') return;
       if(error) throw error;
       const remote=(data&&data.data)||{tasks:[],sessions:[],events:[]};
       const seenT=new Set((remote.tasks||[]).map(t=>t.id)); arc.tasks.forEach(t=>{ if(!seenT.has(t.id)) (remote.tasks=remote.tasks||[]).push(t); });
       const seenS=new Set((remote.sessions||[]).map(s=>s.id)); arc.sessions.forEach(s=>{ if(!seenS.has(s.id)) (remote.sessions=remote.sessions||[]).push(s); });
       const seenE=new Set((remote.events||[]).map(e=>e.id)); arc.events.forEach(e=>{ if(!seenE.has(e.id)) (remote.events=remote.events||[]).push(e); });
       const {error:e2}=await supa.from('flowdo').upsert({id, data:remote, updated_at:new Date().toISOString()});
+      if(id!==syncKey()+':arc') return;
       if(e2) throw e2;
       arc.pendingSync=false; saveArchive(arc);
     }catch(err){ console.warn('보관함 업로드 실패(다음 기회에 재시도)', err); }
@@ -2795,20 +3630,64 @@
   // 자동 스냅샷 — 주 1회 전체 상태를 :snap:날짜 행으로 보관, 최근 4개 유지.
   async function autoSnapshot(){
     if(!supa || !authUser || authUser._offline || !syncKey()) return;
-    const last=+localStorage.getItem('flowdo.lastSnap')||0;
+    const account=syncKey();
+    const last=+localStorage.getItem(accountKey('flowdo.lastSnap'))||0;
     if(Date.now()-last < 7*86400000) return;
     try{
       const id=syncKey()+':snap:'+todayStr();
       const {error}=await supa.from('flowdo').upsert({id, data:state, updated_at:new Date().toISOString()});
       if(error) throw error;
-      localStorage.setItem('flowdo.lastSnap', String(Date.now()));
+      if(account!==syncKey()) return;
+      localStorage.setItem(accountKey('flowdo.lastSnap'), String(Date.now()));
       const {data:rows}=await supa.from('flowdo').select('id').like('id', syncKey()+':snap:%');
+      if(account!==syncKey()) return;
       const ids=(rows||[]).map(r=>r.id).sort();
       if(ids.length>4) await supa.from('flowdo').delete().in('id', ids.slice(0, ids.length-4));
     }catch(err){ console.warn('자동 스냅샷 실패(정책 확장 필요할 수 있음 — README 참조)', err); }
   }
 
-  // Supabase via dynamic import (CDN). Loads only when configured.
+  // 로그인한 계정의 상태만 렌더하고 동기화한다. 이전 계정의 저장 대기열은 넘기지 않는다.
+  function selectLocalAccount(id){
+    const owner=localStorage.getItem(OWNER_KEY)||primaryOwner||id;
+    if(!localStorage.getItem(OWNER_KEY)) localStorage.setItem(OWNER_KEY,owner);
+    const previous=accountKey(LS_KEY);
+    primaryOwner=owner; localOwner=id;
+    if(previous===accountKey(LS_KEY)) return;
+    clearTimeout(syncTimer);
+    syncBase=null; deferredPullKey=''; lastSyncSig=''; syncError=false;
+    localPristine=false;
+    state=load();
+    currentFilter=null; editingId=null; editingEventId=null; editingProjectId=null;
+    editingMemoId=null; memoFolderId='all'; searchQuery='';
+    diaryPage=null; diaryGesture=null;
+    document.querySelectorAll('.toast').forEach(t=>t.remove());
+    document.querySelectorAll('.overlay.show').forEach(ov=>ov.classList.remove('show'));
+    if(pomo.running) stopTick();
+    if(pomo.pipWin && !pomo.pipWin.closed) pomo.pipWin.close();
+    Object.assign(pomo,{running:false,mode:'focus',remaining:pomoLen('focus'),taskId:null,cycle:0});
+    paintPomo();
+    closeSidebar();
+    render();
+  }
+  function acceptSession(session){
+    authUser=session?.user||null;
+    if(!authUser) offlineGrace();
+    if(authUser){
+      try{
+        selectLocalAccount(authUser.id);
+        if(!authUser._offline) rememberAuth(authUser);
+      }catch(err){
+        authUser=null;
+        console.warn('계정별 저장소 열기 실패',err);
+        toast('계정 저장소를 열 수 없습니다. 브라우저 저장 공간을 확인해 주세요.');
+      }
+    }
+    authChecked=true; updateAuthGate(); maybeRequireConsent();
+    updateSyncBadge(); if(currentView==='settings') renderSettings();
+    if(authUser&&!authUser._offline&&syncKey()){ cloudPull(false); subscribeRealtime(); }
+    else unsubscribeRealtime();
+  }
+  let authRevision=0;
   async function initSupa(){
     if(!(cloud.url&&cloud.key)){ supa=null; authUser=null; updateSyncBadge(); return; }
     try{
@@ -2816,22 +3695,15 @@
       supa=supabase.createClient(cloud.url,cloud.key); // 로컬 번들(supabase.js) 전역 사용 — CDN 의존 제거, 오프라인 대응
       // 기존 세션 확인 + 상태 변화 구독 (Google 로그인)
       // 세션 확인은 토큰 갱신 때문에 네트워크를 탄다. 응답이 없거나 늦으면 기다리지 않고 그레이스로 넘긴다.
+      const revision=++authRevision;
       sessionOrNull().then(session=>{
-        authUser=session?session.user:null;
-        if(authUser) rememberAuth(authUser);
-        else offlineGrace(); // 세션 확인 실패·만료 → 이 기기에서 로그인했던 사용자면 로컬 사용 허용
-        authChecked=true; updateAuthGate(); maybeRequireConsent();
-        updateSyncBadge(); if(currentView==='settings') renderSettings();
-        if(!authUser||!authUser._offline){ if(syncKey()){ cloudPull(false); subscribeRealtime(); } }
+        // 초기 세션 응답이 로그인 변경 알림보다 뒤늦게 도착할 수 있다.
+        if(revision===authRevision) acceptSession(session);
         setTimeout(()=>{ pushArchive(); autoSnapshot(); }, 4000); // 초기 pull 이후 보관함 업로드·주간 스냅샷
       });
       supa.auth.onAuthStateChange((_e,session)=>{
-        authUser=session?session.user:null;
-        if(authUser) rememberAuth(authUser);
-        else offlineGrace(); // 토큰 만료·갱신 실패로 끊겨도 로그아웃시키지 않음(명시적 로그아웃은 lastAuth를 지워 제외)
-        authChecked=true; updateAuthGate(); maybeRequireConsent();
-        updateSyncBadge(); if(currentView==='settings') renderSettings();
-        if(authUser&&!authUser._offline&&syncKey()){ cloudPull(false); subscribeRealtime(); } else if(!authUser) unsubscribeRealtime();
+        authRevision++;
+        acceptSession(session);
       });
       updateSyncBadge();
       if(syncKey() && !(authUser&&authUser._offline)) await cloudPull(false);
@@ -2858,12 +3730,9 @@
     recovering=true;
     try{
       if(!supa){ await initSupa(); return; }
+      const revision=authRevision;
       const s=await sessionOrNull();
-      if(s&&s.user){
-        authUser=s.user; rememberAuth(authUser); updateSyncBadge();
-        if(currentView==='settings') renderSettings();
-        if(syncKey()){ cloudPull(false); subscribeRealtime(); }
-      }
+      if(s?.user && revision===authRevision) acceptSession(s);
     }catch(err){ console.warn('세션 복구 실패',err); }
     finally{ recovering=false; }
   }
@@ -2879,6 +3748,9 @@
   // 로그인 게이트: 로그인 전까지 앱 위를 덮는다(로그인 필수).
   function updateAuthGate(){
     const g=document.getElementById('authGate'); if(!g) return;
+    if(syncBase && syncBase.key!==syncKey()){ syncBase=null; lastSyncSig=''; }
+    if(deferredPullKey!==syncKey()) deferredPullKey='';
+    if(currentView==='diary' && diaryPage?.key!==diaryOwner()+':'+diaryPeriod(diaryMode,diaryDate).key) renderDiary();
     g.classList.toggle('checking', !authChecked);
     g.classList.toggle('show', !authUser);
   }
@@ -2900,6 +3772,8 @@
     if(error) alert('로그인 실패: '+error.message);
   }
   async function googleLogout(){
+    authRevision++;
+    clearTimeout(syncTimer);
     unsubscribeRealtime();
     try{ localStorage.removeItem('flowdo.lastAuth'); }catch(_){} // 명시적 로그아웃 → 오프라인 그레이스도 해제
     try{ if(supa) await supa.auth.signOut(); }catch(_){}
@@ -2916,51 +3790,81 @@
   }
   function scheduleSync(){
     if(!supa||!syncKey()||(authUser&&authUser._offline)) return; // 그레이스 중에는 유효 토큰이 없어 업로드가 어차피 거부된다
+    const key=syncKey();
     clearTimeout(syncTimer);
-    syncTimer=setTimeout(()=>cloudPush(false),1200);
+    syncTimer=setTimeout(()=>{ if(key===syncKey() && !authUser?._offline) return cloudPush(false); },1200);
   }
-  // 내용 시그니처(휘발성 updatedAt 제외) — 실제 변경이 없으면 업로드를 건너뛰기 위함
-  function sigOf(s){ const c=Object.assign({},s); delete c.updatedAt; return JSON.stringify(c); }
-  function syncSig(){ return sigOf(state); }
   async function cloudPush(manual){
     if(!supa||!syncKey()){ if(manual) alert('먼저 연결(또는 로그인)을 설정하세요.'); return; }
-    const sig=syncSig();
+    const key=syncKey(), client=supa, base=syncBase;
+    if(authUser?._offline) return;
+    if(!base || base.key!==key) return cloudPull(manual);
+    const sig=stateSignature(state);
     if(!manual && sig===lastSyncSig) return; // 내용 변화 없으면 네트워크 생략
     try{
-      // updated_at은 timestamptz 컬럼 → ISO 문자열로 전송(숫자 보내면 타입 불일치로 업로드 실패)
-      const payload={id:syncKey(),data:state,updated_at:new Date(state.updatedAt||Date.now()).toISOString()};
-      const {error}=await supa.from('flowdo').upsert(payload);
+      // 두 기기가 같은 행을 편집하면 먼저 반영된 변경을 받은 다음 병합해야 한다.
+      // updated_at은 timestamptz다. 기기 시계가 느려도 직전 버전과 다른 ISO 시각을 보낸다.
+      const stamp=new Date(Math.max(Date.now(),(Date.parse(base.stamp)||0)+1)).toISOString();
+      const payload={data:state,updated_at:stamp};
+      let query;
+      if(base.exists){
+        query=client.from('flowdo').update(payload).eq('id',key);
+        query=base.stamp==null?query.is('updated_at',null):query.eq('updated_at',base.stamp);
+      }else{
+        query=client.from('flowdo').upsert({id:key,...payload},{ignoreDuplicates:true});
+      }
+      const {data,error}=await query.select('updated_at').maybeSingle();
+      if(client!==supa || key!==syncKey() || base!==syncBase || authUser?._offline) return;
       if(error) throw error;
+      if(!data){
+        // 새 행 생성 경합이나 조건 불일치. 입력 중인 DOM은 그대로 두고 다음 동기화 때 다시 읽는다.
+        syncBase=null; lastSyncSig=''; deferredPullKey=key;
+        scheduleSync();
+        return;
+      }
+      syncBase={key,exists:true,stamp:data.updated_at};
       lastSyncSig=sig; syncError=false; updateSyncBadge();
       if(manual) toast('서버로 올렸습니다.');
     }catch(err){ console.warn('cloudPush 실패',err); syncError=true; updateSyncBadge(); if(manual) alert('업로드 실패: '+(err.message||err)); }
   }
   async function cloudPull(manual){
     if(!supa||!syncKey()){ if(manual) alert('먼저 연결(또는 로그인)을 설정하세요.'); return; }
+    const client=supa, key=syncKey(), base=syncBase;
+    if(authUser?._offline) return;
     try{
-      const {data,error}=await supa.from('flowdo').select('data,updated_at').eq('id',syncKey()).maybeSingle();
+      const {data,error}=await client.from('flowdo').select('data,updated_at').eq('id',key).maybeSingle();
+      if(client!==supa || key!==syncKey() || base!==syncBase || authUser?._offline) return;
       if(error) throw error;
+      if(!manual && syncBusy()){ deferredPullKey=key; return; }
+      deferredPullKey='';
+      if(base?.key!==key || base.stamp!==data?.updated_at) lastSyncSig='';
+      const received={key,exists:!!data,stamp:data?.updated_at};
+      if(syncError){ syncError=false; updateSyncBadge(); }
       if(data&&data.data){
         const remote=migrate(data.data);
+        const remoteSig=stateSignature(remote);
         // 갓 시드된 데모 상태(편집 전)면 병합하지 않고 서버로 '교체' — 데모 데이터가 기기마다 합쳐져
         // 중복 생기는 것을 방지(데모는 보존할 사용자 데이터가 아님).
-        if(localPristine){ state=remote; localPristine=false; lastSyncSig=syncSig(); localStorage.setItem(LS_KEY,JSON.stringify(state)); render(); if(manual) toast('서버에서 불러왔습니다.'); return; }
+        if(localPristine){ state=remote; localPristine=false; syncBase=received; lastSyncSig=remoteSig; localStorage.setItem(accountKey(LS_KEY),JSON.stringify(state)); render(); if(manual) toast('서버에서 불러왔습니다.'); return; }
         // 게이트를 updated_at 비교가 아니라 '내용 차이'로 — mergeStates가 항목별 충돌 안전 병합이라
         // 로컬 updatedAt이 더 커도(다른 항목을 최근 수정) 원격의 다른 변경을 병합해야 함.
-        if(!manual && sigOf(remote)===sigOf(state)){ lastSyncSig=syncSig(); return; }
+        const localSig=stateSignature(state);
+        if(!manual && remoteSig===localSig){ syncBase=received; lastSyncSig=localSig; return; }
         const merged=mergeStates(state, remote);       // 로컬+서버 항목 단위 병합(손실 방지)
-        const localContributed = sigOf(merged)!==sigOf(remote); // 로컬에만 있던 변경이 합쳐졌나
-        const changed = sigOf(merged)!==sigOf(state);           // 화면 갱신 필요 여부
+        const mergedSig=stateSignature(merged);
+        const localContributed=mergedSig!==remoteSig;
+        const changed=mergedSig!==localSig;
+        syncBase=received;
         state=merged;
         if(localContributed) state.updatedAt=Date.now();
-        localStorage.setItem(LS_KEY,JSON.stringify(state));
+        localStorage.setItem(accountKey(LS_KEY),JSON.stringify(state));
         if(changed||manual) render();
         if(localContributed) cloudPush(false);          // 병합본을 서버로 반영(convergence)
-        else lastSyncSig=syncSig();                      // 서버와 동일 → 재업로드 방지
+        else lastSyncSig=mergedSig;                     // 서버와 동일 → 재업로드 방지
         if(manual) toast(localContributed?'서버 내용과 병합했습니다.':'서버에서 불러왔습니다.');
       } else {
         // 서버에 행이 없음 → 로컬 내용을 올려 행 생성(다른 기기가 받을 수 있도록). 첫 로그인 초기 업로드 누락 방지.
-        lastSyncSig=''; cloudPush(manual);
+        syncBase=received; lastSyncSig=''; cloudPush(manual);
         if(manual) toast('서버에 데이터가 없어 현재 내용을 올렸습니다.');
       }
     }catch(err){ console.warn(err); if(manual) alert('불러오기 실패: '+(err.message||err)); }
@@ -3013,7 +3917,7 @@
   $('#projCancelBtn').onclick=()=>$('#projOverlay').classList.remove('show');
   $('#evSaveBtn').onclick=saveEvent;
   $('#evCancelBtn').onclick=()=>$('#eventOverlay').classList.remove('show');
-  $('#evDeleteBtn').onclick=()=>{ if(editingEventId){ state.events=(state.events||[]).filter(x=>x.id!==editingEventId); if(!state.deletions)state.deletions={}; state.deletions[editingEventId]=Date.now(); save(); $('#eventOverlay').classList.remove('show'); renderPlan(); } };
+  $('#evDeleteBtn').onclick=()=>{ if(editingEventId){ state.events=(state.events||[]).filter(x=>x.id!==editingEventId); if(!state.deletions)state.deletions={}; state.deletions[editingEventId]=Date.now(); save(); $('#eventOverlay').classList.remove('show'); render(); } };
   $('#ev-freq').onchange=updateEventModalVisibility;
   $('#ev-allday').onchange=updateEventModalVisibility;
   $('#f-add-sub').onclick=addSubtask;
@@ -3024,6 +3928,13 @@
   document.querySelectorAll('#weightPick button').forEach(b=>b.onclick=()=>setWeight(selectedWeight===b.dataset.w?null:b.dataset.w)); // 재클릭=해제(null)
   document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('show');}));
   document.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && currentView==='diary' && !$('.overlay.show')){
+      if($('.diary-popup')) $('.diary-popup').remove();
+      else if($('#sidebar.open')) closeSidebar();
+      else if(diaryPen.tool!=='select') $('.diary [data-tool="select"]').click();
+      else if(diaryFocus) $('.diary-restore').click();
+      return;
+    }
     if(e.key==='Escape'){ closeTask(); $('#projOverlay').classList.remove('show'); $('#eventOverlay').classList.remove('show'); }
     if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&$('#taskOverlay').classList.contains('show')) saveTask();
     if(e.key==='n'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&!$('#taskOverlay').classList.contains('show')){ e.preventDefault(); openTask(null); }
@@ -3055,6 +3966,7 @@
   // 다른 기기의 변경을 가져오기 위한 재동기화(pull). 앱이 떠 있어도 최신화.
   // 편집/모달 중에는 보류 — 병합 render가 작업 중 입력을 끊지 않도록.
   function syncBusy(){
+    if(currentView==='diary' && (diaryGesture || $('.diary-popup'))) return true;
     if(editingMemoId || document.querySelector('#taskOverlay.show, #eventOverlay.show, #projOverlay.show')) return true;
     // 입력 중엔 동기화 render로 DOM을 갈아엎지 않는다 — 특히 설정의 규칙 키워드(한글 IME 조합) 입력이 날아가는 것 방지.
     const ae=document.activeElement;
@@ -3063,6 +3975,13 @@
   }
   if(typeof window!=='undefined') window.syncBusy=syncBusy; // 테스트에서 편집 중 동기화 보류 가드 검증용
   function maybePull(){ if(supa && authUser && !authUser._offline && syncKey() && !syncBusy()) cloudPull(false); }
+  // 편집이 끝난 다음 이벤트 루프에서만 보류 중인 동기화를 재개한다.
+  function resumePull(){
+    if(deferredPullKey) setTimeout(()=>{
+      if(deferredPullKey && deferredPullKey===syncKey() && !syncBusy()){ deferredPullKey=''; maybePull(); }
+    },0);
+  }
+  for(const type of ['focusout','pointerup','pointercancel','click','keyup']) document.addEventListener(type,resumePull);
   // 실시간 동기화: 내 행(flowdo:id) 변경을 구독 → 즉시 maybePull(검증된 병합 경로 재사용). 폴링은 백업으로 유지.
   function subscribeRealtime(){
     if(!supa) return;
