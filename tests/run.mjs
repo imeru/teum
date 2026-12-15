@@ -2158,6 +2158,117 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('펜 우선 필기, 팜리젝션과 획 보존');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
+  const layer=$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS))||'[]');
+  const send=(kind,id,type,x,y,data={})=>{
+    const e=new w.MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    for(const [key,value] of Object.entries({pointerType:kind,pointerId:id,...data})) Object.defineProperty(e,key,{value});
+    layer.dispatchEvent(e);
+  };
+  const pen=(type,x,y,opts)=>send('pen',8,type,x,y,opts);
+  const touch=(id,type,x,opts)=>send('touch',id,'pointer'+type,x,400,opts);
+  const frames=new Map(); let frame=0,now=1000;
+  w.requestAnimationFrame=fn=>{frames.set(++frame,fn);return frame;};
+  w.cancelAnimationFrame=id=>frames.delete(id);
+  const tick=()=>{const callbacks=[...frames.values()];frames.clear();callbacks.forEach(fn=>fn());};
+  w.performance.now=()=>now;
+  $('[data-tool=pen]').click();
+  touch(1,'down',300);touch(2,'down',400);touch(2,'move',500);
+  ck('두 손가락 확대가 시작된 상태',$('.diary-zoom-reset').textContent==='200%');
+  pen('pointerdown',100,100);
+  touch(1,'move',200);touch(2,'up',500);touch(1,'up',200);
+  touch(3,'down',200);touch(4,'down',400);touch(3,'move',100);touch(3,'up',100);touch(4,'up',400);
+  ck('펜이 들어오면 직전의 손바닥 확대와 남은 접촉을 무시',$('.diary-zoom-reset').textContent==='100%'&&!$('.diary.zooming'));
+  pen('pointermove',140,140,{getCoalescedEvents:()=>[{clientX:140,clientY:100},{clientX:140,clientY:100.2}]});
+  pen('pointermove',140,140);
+  ck('연속 입력은 한 프레임으로 합치며 저장을 보류',frames.size===1 && saved().length===0);
+  tick();
+  ck('중간의 짧은 꺾임과 병합 목록에 없는 끝점 유지',$('.diary-ink g path').getAttribute('d')==='M100,100L140,100L140,100.2L140,140');
+  pen('pointercancel',0,0);pen('lostpointercapture',0,0);
+  ck('펜 취소와 캡처 해제가 이어져도 실제 좌표만 한 번 저장',saved().length===1 &&
+    JSON.stringify(saved()[0].points)==='[[100,100],[140,100],[140,100.2],[140,140]]' && !saved()[0].pressures && !w.syncBusy());
+  touch(3,'down',100);touch(4,'down',200);touch(4,'move',300);touch(3,'up',100);touch(4,'up',300);
+  ck('펜을 뗀 직후 두 접촉은 확대하지 않음',$('.diary-zoom-reset').textContent==='100%');
+  now+=300;
+  touch(3,'down',100);touch(4,'down',200);touch(4,'move',300);touch(3,'up',100);touch(4,'up',300);
+  ck('펜을 뗀 뒤 일반 확대 복구',$('.diary-zoom-reset').textContent==='200%');
+  $('.diary-zoom-reset').click();
+  pen('pointerdown',100,200);pen('pointermove',110,200);pen('pointermove',120,200,{
+    getPredictedEvents:()=>[{clientX:170,clientY:200,timeStamp:0}]});
+  tick();
+  ck('예측선은 6px 이내 한 프레임 미리보기에만 표시',$('.diary-ink g path').getAttribute('d').endsWith('L126,200'));
+  tick();
+  ck('새 표본이 없어도 예상 좌표 제거',$('.diary-ink g path').getAttribute('d').endsWith('L120,200'));
+  pen('pointermove',120,240);pen('lostpointercapture',0,0);
+  ck('빠른 꺾임에서 예측점 없이 직각 유지',saved().length===2 && JSON.stringify(saved()[1].points)==='[[100,200],[110,200],[120,200],[120,240]]' && frames.size===0);
+  pen('pointerdown',120,240);pen('pointercancel',0,0);
+  ck('취소된 점은 저장하지 않음',saved().length===2);
+  $('[data-tool=color]').click(); $('[data-finger]').click();
+  now+=300;
+  touch(1,'down',200,{width:65,height:38});touch(1,'move',250);touch(1,'up',250);
+  ck('손가락 필기를 켜도 큰 접촉은 무시',saved().length===2);
+  touch(1,'down',200);touch(1,'move',250);
+  pen('pointerdown',100,250);pen('pointerup',110,250);touch(1,'up',350);
+  ck('터치 획 작성 도중 펜 입력이 우선되고 손 자국은 폐기',saved().length===3 && saved()[2].points[0][1]===250);
+  pen('pointerdown',100,300);
+  for(let i=1;i<=160;i++) pen('pointermove',100+i,300);
+  tick();
+  ck('긴 획은 미리보기에서 앞부분을 구간별로 고정',$$('.diary-ink g path').length===3);
+  w.dispatchEvent(new w.Event('pagehide'));
+  ck('화면이 닫힐 때 전체 필기를 한 획으로 보존',saved()[3].points.length===161&&!$('.diary-ink g')&&!w.syncBusy());
+  $('[data-tool=undo]').click();
+  ck('긴 획도 취소 한 번으로 복원',saved().length===3);
+  ck('펜 우선 필기 런타임 오류 없음',!getErr());
+  w.close();
+}
+
+{
+  section('필압 선택과 부분 지우기');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
+  const layer=$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  const key=w.startOfWeekDS(todayDS);
+  const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+key)||'[]');
+  const pen=(type,x,pressure)=>{
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:150});
+    Object.defineProperties(e,{pointerId:{value:1},pointerType:{value:'pen'},pressure:{value:pressure}});
+    layer.dispatchEvent(e);
+  };
+  $('[data-tool=pen]').click(); $('[data-tool=color]').click();
+  ck('기본은 고정 굵기',!$('[data-pressure]').checked);
+  $('[data-pressure]').click();
+  pen('down',100,.2);pen('move',220,.4);pen('move',380,.8);pen('up',500,0);
+  const original=saved()[0], path=$('.diary-ink path').getAttribute('d');
+  ck('필압과 마지막 유효한 굵기 보존',original.pressures.join() === '0.2,0.4,0.8,0.8' && !/NaN|Infinity/.test(path) &&
+     path===w.diaryInkPath(original) && $('.diary-ink path').getAttribute('stroke')==='none');
+  const parse=value=>w.diaryBackupRows({format:'teum.diary.ink.v1',rows:[{key,value}]},[]);
+  ck('백업과 서버 필기에서 필압을 동일하게 복원',w.diaryInkPath(parse(original)[0].value)===path &&
+    w.diaryInkPath(w.readDiaryInk(key,{format:'teum.diary.page.v1',items:[original]},[])[0])===path);
+  ck('누락, 범위 초과, 비정상 필압 배열 거부',[[.2],[0,0,0,2],[0,0,0,NaN],'oops'].every(pressures=>!parse({...original,pressures})));
+  $('[data-tool=eraser]').click(); $('[data-erase=part]').click();
+  pen('down',300,.5);pen('up',300,0);
+  const pieces=saved().sort((a,b)=>a.points[0][0]-b.points[0][0]);
+  ck('잘린 필압 획의 양 끝에서 굵기를 보간',pieces.length===2 &&
+    pieces.every(s=>s.pressures.length===s.points.length && !!parse(s)) &&
+    pieces[0].pressures.at(-1)>.4 && pieces[0].pressures.at(-1)<.6 && pieces[1].pressures[0]>.6 && pieces[1].pressures[0]<.8);
+  ck('필압이 강한 쪽의 반지름만큼 더 지움',pieces[1].points[0][0]-300>300-pieces[0].points.at(-1)[0]);
+  const cut=line=>w.cutDiaryLine(line,0,0,1,1,10,4.5);
+  const near=[[12,0,.1],[12.2,0,1]], edge=cut(near)[0];
+  ck('가까운 두 점 사이에 필압이 급변해도 양방향 절단 위치가 일치',JSON.stringify(cut([...near].reverse())[0].reverse())===JSON.stringify(edge) && cut(edge)===null);
+  $('[data-tool=undo]').click();
+  ck('취소 시 원래 굵기로 한 획 복원',saved().length===1 && $('.diary-ink path').getAttribute('d')===path);
+  $('[data-tool=redo]').click();
+  ck('다시 실행 후 두 조각 모두 필압 유지',$$('.diary-ink path[stroke=none]').length===2);
+  $('[data-tool=marker]').click();pen('down',100,.1);pen('up',180,.9);
+  ck('형광펜은 고정 굵기',saved().some(x=>x.marker&&!x.pressures));
+  ck('필압 필기 런타임 오류 없음',!getErr());
+  w.close();
+}
+
+{
   section('스티커 직접 확대와 회전');
   const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
   Object.defineProperty(w.navigator,'maxTouchPoints',{value:5});

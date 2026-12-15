@@ -197,7 +197,7 @@
   // ---------- Render ----------
   function render(){
     $('.app').classList.toggle('diary-open',currentView==='diary');
-    if(currentView!=='diary'){ diaryFocus=false; diaryGesture=null; diaryResize?.disconnect(); }
+    if(currentView!=='diary'){ diaryFocus=false; diaryGesture?.interrupt?.(); diaryGesture=null; diaryResize?.disconnect(); }
     renderSidebarCounts();
     renderProjectNav();
     renderTagNav();
@@ -1015,11 +1015,16 @@
 
   // ---------- 다이어리 ----------
   let diaryDate=todayStr(), diaryFocus=false, diaryGesture=null;
+  window.addEventListener('pagehide',()=>diaryGesture?.interrupt?.());
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden) diaryGesture?.interrupt?.();
+  });
   const diaryModes={month:'월간',week:'주간',day:'일간'};
   const lastDiaryMode=localStorage.getItem('flowdo.diaryMode');
   let diaryMode=Object.prototype.hasOwnProperty.call(diaryModes,lastDiaryMode)?lastDiaryMode:'week';
   const diaryTools={select:'선택 및 이동',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
-  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false,erase:'stroke'};
+  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false,erase:'stroke',
+    pressure:localStorage.getItem('flowdo.diary.pressure')==='1'};
   const diaryArt={'deco-star':'별','deco-cafe':'커피','deco-check':'체크','deco-sun':'해','deco-tape':'테이프','deco-heart':'하트','deco-book':'책','deco-tree':'트리',
     'deco-flower':'꽃','deco-moon':'초승달','deco-cloud':'구름','deco-rainbow':'무지개',
     'deco-leaf':'잎사귀','deco-mountain':'산','deco-pencil':'연필','deco-calendar':'달력',
@@ -1048,6 +1053,7 @@
     if(currentView==='diary') renderDiary(); else setView('diary');
   }
   function renderDiary(){
+    diaryGesture?.interrupt?.();
     diaryGesture=null;
     const period=diaryPeriod(diaryMode,diaryDate), ws=startOfWeekDS(diaryDate);
     const samePage=$('.diary')?.dataset.period===period.key;
@@ -1121,6 +1127,9 @@
       menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
     };
     book.addEventListener('click',e=>{
+      if(diaryGesture?.kind==='pen'&&diaryGesture.item?.points){
+        e.preventDefault(); e.stopPropagation(); return;
+      }
       if(e.target.closest('.diary-popup,.diary-ink')) return;
       q('.diary-popup')?.remove();
     },true);
@@ -1139,11 +1148,11 @@
     };
     mountDiaryInk(book,period.key,scroll);
   }
-  function mountDiaryZoom(book,old,beginPinch){
+  function mountDiaryZoom(book,old,beginPinch,cancelTouch){
     const q=s=>book.querySelector(s), view=q('.diary-scroll'), spread=q('.diary-spread');
     const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
     const fingers=new Map();
-    let scale=1, start=null;
+    let scale=1, start=null, palmUntil=0;
     // 일부 브라우저는 연속 transform 중 첫 배율의 스크롤 범위를 유지한다.
     function scrollExtent(){
       view.style.setProperty('--sheet-width',scale*100+'%');
@@ -1170,14 +1179,40 @@
     reset.onclick=()=>step(1);
     zoom(old?.scale||1,old?.left||0,old?.top||0);
     function zoomPage(p){
-      const rect=view.getBoundingClientRect(), initial=scale;
-      const x=(view.scrollLeft+p.x-rect.left)/scale,y=(view.scrollTop+p.y-rect.top)/scale;
-      return {move(pair){
-        const next=Math.min(3,Math.max(1,initial*pair.distance/p.distance));
-        zoom(next,x*next-pair.x+rect.left,y*next-pair.y+rect.top);
-      }};
+      const rect=view.getBoundingClientRect(), initial=scale, left=view.scrollLeft, top=view.scrollTop;
+      const x=(left+p.x-rect.left)/scale,y=(top+p.y-rect.top)/scale;
+      const began=performance.now();
+      let moving=false;
+      return {
+        move(pair){
+          // 펜을 쥔 손이 닿을 때 생기는 작은 흔들림은 확대 동작으로 보지 않는다.
+          if(!moving && diaryPen.tool!=='select' && Math.abs(pair.distance-p.distance)<6 &&
+            Math.hypot(pair.x-p.x,pair.y-p.y)<6) return;
+          moving=true;
+          const next=Math.min(3,Math.max(1,initial*pair.distance/p.distance));
+          zoom(next,x*next-pair.x+rect.left,y*next-pair.y+rect.top);
+        },
+        interrupt(){
+          if(moving && performance.now()-began<220) zoom(initial,left,top);
+        }
+      };
     }
     view.addEventListener('pointerdown',e=>{
+      const writing=['pen','marker','eraser'].includes(diaryPen.tool);
+      if(e.pointerType==='pen' && (writing||e.button===5) && (e.button===0||e.button===5)){
+        // 손바닥이 펜보다 먼저 닿았어도 펜에 우선권을 준다. 남은 접촉은 다시 세지 않는다.
+        start?.interrupt?.();
+        start?.finish?.(false);
+        start=null;
+        fingers.clear();
+        book.classList.remove('zooming');
+        cancelTouch();
+        return;
+      }
+      if(e.pointerType==='touch' && writing && (diaryGesture?.kind==='pen' ||
+        performance.now()<palmUntil || Math.max(e.width,e.height)>=40)){
+        e.preventDefault(); e.stopPropagation(); return;
+      }
       if(e.pointerType!=='touch'||book.classList.contains('zooming')||(diaryGesture&&diaryGesture.kind!=='touch')) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
       if(fingers.size!==2) return;
@@ -1195,6 +1230,8 @@
       e.preventDefault();
     },true);
     function end(e){
+      if(e.pointerType==='pen' && diaryGesture?.pointer===e.pointerId && diaryGesture.item?.points)
+        palmUntil=performance.now()+240;
       if(!fingers.delete(e.pointerId)) return;
       start?.finish?.(e.type==='pointerup');
       start=null;
@@ -1205,7 +1242,7 @@
     for(const type of ['touchstart','touchmove']) view.addEventListener(type,e=>{
       if(e.touches.length>1 && e.cancelable) e.preventDefault();
     },{passive:false});
-    return scrollExtent;
+    return {scrollExtent,allowTouch(){palmUntil=0;}};
   }
 
   function diaryItems(ds){
@@ -1960,7 +1997,9 @@
         ctx.scale(sx,sy);
         ctx.strokeStyle=item.color; ctx.lineWidth=item.width;
         ctx.lineCap='round'; ctx.lineJoin='round'; ctx.globalAlpha=item.marker ? .45 : 1;
-        ctx.stroke(new Path2D(diaryPath(item.points,item.linear)));
+        const path=new Path2D(diaryInkPath(item));
+        if(item.pressures){ ctx.fillStyle=item.color; ctx.fill(path); }
+        else ctx.stroke(path);
       }else{
         ctx.translate(item.x*sx,item.y*sy);
         ctx.rotate(item.angle*Math.PI/180);
@@ -2025,7 +2064,8 @@
 
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
-      <p>펜이나 형광펜을 고른 후 양쪽 페이지에 쓰세요. 색상 버튼에서 굵기와 손가락 필기를 설정할 수 있습니다.</p>
+      <p>펜이나 형광펜으로 쓸 때는 펜 입력이 우선합니다. 손바닥이 닿아도 글씨를 쓸 수 있도록 손가락 필기는 기본으로 꺼져 있습니다.</p>
+      <p>펜을 한 번 더 누르면 굵기와 손가락 필기를 설정할 수 있습니다. 필압을 지원하는 펜은 ‘펜 필압에 따라 굵기 조절’을 켜면 힘을 줄수록 선이 굵어집니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
       <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 두 모드 모두 손가락으로 지울 수 있습니다.</p>
       <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
@@ -2055,7 +2095,7 @@
     const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
     const svgNS='http://www.w3.org/2000/svg';
     const nodes=new Map();
-    const scrollExtent=mountDiaryZoom(book,scroll,beginPinch);
+    const {scrollExtent,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch);
     // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
     function positionSticker(node,item){
       const rect=layers[item.side].getBoundingClientRect();
@@ -2072,6 +2112,14 @@
         }
       });
       sheets.forEach(sheet=>diaryResize.observe(sheet));
+    }
+    function strokeStyle(node,item){
+      node.setAttribute('fill',item.pressures?item.color:'none');
+      node.setAttribute('stroke',item.pressures?'none':item.color);
+      node.setAttribute('stroke-width',item.width);
+      node.setAttribute('stroke-linecap','round');
+      node.setAttribute('stroke-linejoin','round');
+      if(item.marker) node.setAttribute('opacity','0.45');
     }
     function paint(item){
       const sticker=!!item.emoji;
@@ -2103,13 +2151,8 @@
         }
         positionSticker(node,item);
       }else{
-        node.setAttribute('d',diaryPath(item.points,item.linear));
-        node.setAttribute('fill','none');
-        node.setAttribute('stroke',item.color);
-        node.setAttribute('stroke-width',item.width);
-        node.setAttribute('stroke-linecap','round');
-        node.setAttribute('stroke-linejoin','round');
-        if(item.marker) node.setAttribute('opacity','0.45');
+        node.setAttribute('d',diaryInkPath(item));
+        strokeStyle(node,item);
       }
       node.classList.toggle('chosen',selected===item.id);
       if(node.parentNode!==layers[item.side]) layers[item.side].appendChild(node);
@@ -2185,6 +2228,7 @@
       apply(batch);
     }
     function setTool(t){
+      if(t!==diaryPen.tool) allowTouch();
       if(selected) nodes.get(selected)?.classList.remove('chosen');
       selected=''; pendingSticker='';
       diaryPen.tool=t;
@@ -2195,7 +2239,8 @@
       const colors=marker?['#f8d439','#ef9384','#89c9aa','#88bbef','#bd99ed']:['#173864','#264dbe','#37785a','#ad483c','#805183'];
       const popup=diaryPopup(`<div class="diary-colors">${colors.map((c,i)=>`<button aria-label="${(marker?['노랑','주황','초록','파랑','보라']:['남색','파랑','초록','적갈색','보라'])[i]}" data-color="${c}"><i style="background:${c}"></i></button>`).join('')}</div>
         <div class="diary-widths">${[1.5,2.5,4.5].map((w,i)=>`<button data-width="${w}" aria-label="${['가늘게','보통','굵게'][i]}"><i style="height:${w}px"></i></button>`).join('')}</div>
-        <label><input type="checkbox" ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>`,'diary-palette');
+        <label><input type="checkbox" data-finger ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>
+        ${marker?'':`<label><input type="checkbox" data-pressure ${diaryPen.pressure?'checked':''}> 펜 필압에 따라 굵기 조절</label>`}`,'diary-palette');
       const tool=marker?'marker':'pen';
       const update=()=>{
         popup.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color===diaryPen[tool] || +b.dataset.width===diaryPen.width)));
@@ -2206,7 +2251,11 @@
         else diaryPen.width=+b.dataset.width;
         update();
       });
-      popup.querySelector('input').onchange=e=>{diaryPen.finger=e.target.checked;};
+      popup.querySelector('[data-finger]').onchange=e=>{diaryPen.finger=e.target.checked;};
+      if(!marker) popup.querySelector('[data-pressure]').onchange=e=>{
+        diaryPen.pressure=e.target.checked;
+        localStorage.setItem('flowdo.diary.pressure',diaryPen.pressure?'1':'0');
+      };
       update();
     }
     function showSticker(id,kind){
@@ -2340,14 +2389,84 @@
       if(selected && selected!==before?.id) nodes.get(selected)?.classList.remove('chosen');
       e.preventDefault();
       q('.diary-popup')?.remove();
-      layer.setPointerCapture?.(e.pointerId);
+      // iPad가 이미 취소한 포인터여도 나머지 입력의 처리를 막지 않는다.
+      try{ layer.setPointerCapture?.(e.pointerId); }catch(err){ if(err.name!=='NotFoundError') throw err; }
       const id=tool==='select'?before.id:uid();
       const g=diaryGesture={id,side,tool,pointer:e.pointerId,kind:e.pointerType,rect,start:point};
-      if(tool==='eraser') startErase(g,e);
-      else if(tool==='select'){ g.before=before; g.item={...before}; }
-      else if(tool==='sticker') g.item={id,side,x,y,...pendingSticker,size:pendingSticker.image?128:59,angle:0,at:Date.now()};
-      else g.item={id,side,points:[point],width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at:Date.now()};
-      if(g.item) paint(g.item);
+      if(tool==='eraser'){ startErase(g,e); return; }
+      if(tool==='select'){ g.before=before; g.item={...before}; paint(g.item); return; }
+      // 같은 밀리초에 시작한 획도 다시 불러올 때 그린 순서가 바뀌지 않게 한다.
+      const at=page.lastAt=Math.max(Date.now(),(page.lastAt||0)+1);
+      if(tool==='sticker'){
+        g.item={id,side,x,y,...pendingSticker,size:pendingSticker.image?128:59,angle:0,at};
+        paint(g.item);
+        return;
+      }
+      g.item={id,side,points:[point],linear:true,width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at};
+      if(g.kind==='pen'&&!marker&&diaryPen.pressure) g.item.pressures=[penPressure(e)];
+      g.interrupt=()=>{ if(current()&&diaryGesture===g) finishGesture(g,false); };
+      g.draft=document.createElementNS(svgNS,'g');
+      g.draft.setAttribute('pointer-events','none');
+      strokeStyle(g.draft,g.item);
+      layer.appendChild(g.draft);
+      g.offset=0;
+      drawDraft(g);
+    }
+    function penPressure(e,previous=.5){
+      // 펜을 뗀 시점의 0은 마지막 획의 굵기로 해석하지 않는다.
+      return e.pressure>0&&e.pressure<=1?Math.round(e.pressure*100)/100:previous;
+    }
+    function sample(g,e){
+      const {points,pressures}=g.item, i=points.length-1, last=points[i];
+      const p=diaryPoint(g.rect,e.clientX,e.clientY);
+      if(p[0]===last[0]&&p[1]===last[1]) return;
+      if(i) points[i]=diarySmoothPoint(g.previous,last,p);
+      g.previous=last;
+      points.push(p);
+      if(pressures) pressures.push(penPressure(e,pressures[i]));
+    }
+    // 예측은 한 프레임의 짧은 직진 구간에서만 사용한다. 실제 획이나 지우개에는 포함하지 않는다.
+    function predict(g,e){
+      if(g.kind!=='pen'||e.type!=='pointermove'||!e.getPredictedEvents) return;
+      const ps=g.item.points, i=ps.length-1;
+      if(i<2) return;
+      const next=e.getPredictedEvents()[0];
+      if(!next||next.timeStamp-e.timeStamp>12) return;
+      const a=ps[i-2], b=ps[i-1], c=ps[i];
+      const p=diaryPoint(g.rect,next.clientX,next.clientY);
+      const dx=c[0]-b[0],dy=c[1]-b[1], vx=p[0]-c[0],vy=p[1]-c[1];
+      const len=Math.hypot(dx,dy), lead=Math.hypot(vx,vy);
+      if(!len||!lead||dx*vx+dy*vy<.94*len*lead ||
+        dx*(b[0]-a[0])+dy*(b[1]-a[1])<.9*len*Math.hypot(b[0]-a[0],b[1]-a[1])) return;
+      const t=Math.min(1,len/lead,6/Math.hypot(vx*g.rect.width/724,vy*g.rect.height/912));
+      return [c[0]+vx*t,c[1]+vy*t];
+    }
+    function scheduleDraft(g){
+      if(g.frame==null) g.frame=requestAnimationFrame(()=>drawDraft(g));
+    }
+    function drawDraft(g){
+      g.frame=null;
+      if(diaryGesture!==g||!current()) return;
+      const {points,pressures}=g.item;
+      // 긴 획 앞부분은 64개 선분씩 고정해 매 프레임 끝부분만 그린다.
+      for(;;){
+        if(!g.tail){
+          g.tail=document.createElementNS(svgNS,'path');
+          g.draft.appendChild(g.tail);
+        }
+        const freeze=points.length>g.offset+65;
+        const end=freeze?g.offset+65:points.length;
+        const part={...g.item,points:points.slice(g.offset,end),pressures:pressures?.slice(g.offset,end)};
+        if(!freeze&&g.predicted){
+          part.points.push(g.predicted);
+          if(part.pressures) part.pressures.push(pressures[pressures.length-1]);
+          g.predicted=null;
+          scheduleDraft(g);
+        }
+        g.tail.setAttribute('d',diaryInkPath(part));
+        if(!freeze) break;
+        g.offset+=64; g.tail=null;
+      }
     }
     const ring=el('<div class="diary-eraser-ring" hidden></div>');
     book.appendChild(ring);
@@ -2366,7 +2485,8 @@
         const rect=rects[item.side], node=nodes.get(item.id);
         if(!node||!rect.width||!rect.height) continue;
         const sx=rect.width/724,sy=rect.height/912;
-        const radius=g.radius+(item.emoji?0:item.width*Math.sqrt(sx*sy)/2);
+        const width=item.emoji?0:item.width*Math.sqrt(sx*sy);
+        const radius=g.radius+(item.pressures?diaryPressureRadius(width,1):width/2);
         const box=node.getBoundingClientRect();
         let {left,top,right,bottom}=box;
         if(!item.emoji && !box.width && !box.height){
@@ -2378,7 +2498,7 @@
           }
         }
         if(g.view && (bottom<view.top||top>view.bottom||right<view.left||left>view.right)) continue;
-        g.targets.push({item,node,rect,sx,sy,radius,left,top,right,bottom});
+        g.targets.push({item,node,rect,sx,sy,radius,width,left,top,right,bottom});
       }
       erase(g,e);
     }
@@ -2410,7 +2530,7 @@
           const pieces=target.parts || [target.line ||= diaryStrokeLine(item,sx,sy)];
           const next=[];
           for(const points of pieces){
-            const cut=cutDiaryLine(points,cx-rect.left,cy-rect.top,sx,sy,r);
+            const cut=cutDiaryLine(points,cx-rect.left,cy-rect.top,sx,sy,item.pressures?g.radius:r,item.pressures?target.width:0);
             if(cut){ hit=true; next.push(...cut); }
             else next.push(points);
           }
@@ -2420,18 +2540,18 @@
         if(!hit) continue;
         // 손을 떼기 전까지 원본을 보존해 두 손가락 전환이나 취소 시 복구한다.
         if(!target.parts.length) node.style.opacity='0';
-        else node.setAttribute('d',target.parts.map(p=>diaryPath(p,true)).join(''));
+        else node.setAttribute('d',target.parts.map(p=>diaryInkPath(diaryFragment(item,p))).join(''));
       }
     }
     function finishErase(g){
       const batch=[];
       for(const {item,parts} of g.targets){
         if(!parts) continue;
-        const after=parts.length?{...item,linear:true,points:parts[0]}:null;
+        const after=parts.length?diaryFragment(item,parts[0]):null;
         batch.push({id:item.id,before:item,after});
         for(const points of parts.slice(1)){
           const id=uid();
-          batch.push({id,after:{...item,id,linear:true,points}});
+          batch.push({id,after:{...diaryFragment(item,points),id}});
         }
       }
       commit(batch);
@@ -2451,10 +2571,13 @@
         }
       }
     }
+    function cancelTouch(){
+      if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
+    }
     function beginPinch(start,target){
       if(!current()||!page.ready) return;
       if(diaryPen.tool!=='select'){
-        if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
+        cancelTouch();
         return;
       }
       const before=diaryGesture?.before||page.items.get(target.dataset.id)||stickerBetween(start);
@@ -2496,15 +2619,13 @@
           g.item.y=Math.min(896,Math.max(16,y+(g.before?g.before.y-g.start[1]:0)));
           break;
         }
+        paint(g.item);
       }else{
-        const samples=e.getCoalescedEvents?.()||[];
-        for(const ev of samples.length?samples:[e]){
-          const point=diaryPoint(g.rect,ev.clientX,ev.clientY);
-          const last=g.item.points[g.item.points.length-1];
-          if(Math.hypot(point[0]-last[0],point[1]-last[1])>=0.65) g.item.points.push(point);
-        }
+        for(const ev of e.getCoalescedEvents?.()||[]) sample(g,ev);
+        sample(g,e);
+        g.predicted=predict(g,e);
+        if(e.type==='pointermove') scheduleDraft(g);
       }
-      paint(g.item);
     }
     function up(e){
       const g=diaryGesture;
@@ -2516,6 +2637,13 @@
       diaryGesture=null;
       ring.hidden=true;
       if(page.incoming) queueMicrotask(receivePending);
+      if(g.draft){
+        if(g.frame!=null) cancelAnimationFrame(g.frame);
+        g.draft.remove();
+        // 포인터 취소 시 실제 펜으로 그린 부분만 살린다. 취소된 터치나 점은 손바닥 자국일 수 있다.
+        if(done||(g.kind==='pen'&&g.item.points.length>1)) commit([{id:g.id,after:g.item}]);
+        return;
+      }
       if(!done){ selected=''; refresh(); return; }
       if(g.tool==='eraser'){ finishErase(g); return; }
       if(!g.before || ['x','y','side','size','angle'].some(k=>g.before[k]!==g.item[k]))

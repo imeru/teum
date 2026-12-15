@@ -360,9 +360,46 @@ function diaryPath(points,linear=false){
   return path+'L'+points[points.length-1];
 }
 
+// 새 획은 완만한 구간만 약하게 정리한다. 방향이 60도 이상 바뀌면 짧은 모서리도 그대로 남긴다.
+function diarySmoothPoint(a,b,c){
+  const dx=b[0]-a[0], dy=b[1]-a[1], ex=c[0]-b[0], ey=c[1]-b[1];
+  const u=Math.hypot(dx,dy), v=Math.hypot(ex,ey);
+  if(!u||!v||dx*ex+dy*ey<=u*v*.5) return b;
+  const k=Math.min(.2,.35/Math.min(u,v))/(u+v);
+  return [Math.round((b[0]+(ex*u-dx*v)*k)*10)/10,Math.round((b[1]+(ey*u-dy*v)*k)*10)/10];
+}
+function diaryPressureRadius(width,p){
+  return width*(.55+.9*p)/2;
+}
+// 두 표본 사이를 양 끝이 둥근 면으로 연결한다. 되꺾이는 구간도 겹쳐 채우므로 틈이 생기지 않는다.
+function diaryInkPath(item){
+  const {points,pressures,width}=item;
+  if(!pressures) return diaryPath(points,item.linear);
+  const n=x=>Math.round(x*1000)/1000;
+  let path='', [x,y]=points[0], r=n(diaryPressureRadius(width,pressures[0]));
+  for(let i=1;i<points.length;i++){
+    const [a,b]=points[i], s=n(diaryPressureRadius(width,pressures[i]));
+    const d=Math.hypot(a-x,b-y);
+    if(!d) continue;
+    const u=(b-y)/d, v=(x-a)/d;
+    path+='M'+n(x+u*r)+','+n(y+v*r)+'L'+n(a+u*s)+','+n(b+v*s)+
+      'A'+s+','+s+' 0 0 1 '+n(a-u*s)+','+n(b-v*s)+'L'+n(x-u*r)+','+n(y-v*r)+
+      'A'+r+','+r+' 0 0 1 '+n(x+u*r)+','+n(y+v*r)+'Z';
+    x=a; y=b; r=s;
+  }
+  return path||`M${x-r},${y}a${r},${r} 0 1 0 ${2*r},0a${r},${r} 0 1 0 ${-2*r},0Z`;
+}
+
+// 지울 때만 좌표에 필압을 붙여 교점에서도 굵기를 보간한다. 저장 좌표는 기존 [x,y] 규격을 유지한다.
+function diaryFragment(item,line){
+  if(!item.pressures) return {...item,linear:true,points:line};
+  return {...item,linear:true,points:line.map(([x,y])=>[x,y]),pressures:line.map(p=>p[2])};
+}
+
 // SVG의 Q 곡선을 화면 오차 0.5px 이내의 선분으로 바꾼다. 잘린 조각은 다시 평활화하지 않는다.
 function diaryStrokeLine(item,sx,sy){
   const p=item.points;
+  if(item.pressures) return p.map(([x,y],i)=>[x,y,item.pressures[i]]);
   if(item.linear||p.length<3) return p;
   const line=[p[0]];
   for(let i=1;i<p.length-1;i++){
@@ -380,27 +417,39 @@ function diaryStrokeLine(item,sx,sy){
 }
 // 선분과 원의 교점을 구한다. 두 샘플이 모두 원 밖에 있어도 가운데만 잘라낼 수 있다.
 // 반환값 null은 변경 없음, 빈 배열은 전부 지워졌다는 뜻이다.
-function cutDiaryLine(points,cx,cy,sx,sy,r){
-  const parts=[], rr=r*r, edge=rr-1e-6*r;
+function cutDiaryLine(points,cx,cy,sx,sy,r,pressureWidth=0){
+  const parts=[];
+  const radius=p=>pressureWidth?r+diaryPressureRadius(pressureWidth,p[2]):r;
   let line=[], changed=false;
   // 같은 경계를 다시 지나도 부동소수점 오차로 점 하나가 남지 않게 한다.
   const end=()=>{ if(line.length>1) parts.push(line); line=[]; };
   let a=points[0], x=a[0]*sx-cx, y=a[1]*sy-cy;
-  if(x*x+y*y>=edge) line.push(a); else changed=true;
+  let ra=radius(a);
+  if(x*x+y*y>=ra*ra-1e-6*ra) line.push(a); else changed=true;
   for(let i=1;i<points.length;i++){
     const b=points[i], dx=(b[0]-a[0])*sx, dy=(b[1]-a[1])*sy;
-    const len=dx*dx+dy*dy, dot=x*dx+y*dy, disc=dot*dot-len*(x*x+y*y-rr);
-    if(len && disc>0){
-      const root=Math.sqrt(disc), lo=(-dot-root)/len, hi=(-dot+root)/len;
+    // 필압에 따라 달라지는 반지름까지 선형 보간해 가는 쪽과 굵은 쪽의 절단 위치를 맞춘다.
+    const rb=radius(b), dr=rb-ra;
+    const len=dx*dx+dy*dy-dr*dr, dot=x*dx+y*dy-ra*dr, dist=x*x+y*y-ra*ra;
+    const disc=dot*dot-len*dist;
+    if(disc>0){
+      const root=Math.sqrt(disc);
+      let lo=0,hi=1;
+      if(len>0){lo=(-dot-root)/len; hi=(-dot+root)/len;}
+      // 두 표본의 간격보다 굵기 변화가 크면 한 원이 다른 원을 포함해 교점은 하나 이하다.
+      else if(dist>=0){
+        if(dist+2*dot+len>=0) lo=1;
+        else lo=dist/(root-dot);
+      }else if(dist+2*dot+len>=0) hi=-dist/(root+dot);
       if(hi>1e-8 && lo<1-1e-8){
-        const at=t=>[0,1].map(k=>Math.round((a[k]+t*(b[k]-a[k]))*1e10)/1e10);
+        const at=t=>a.map((v,k)=>Math.round((v+t*(b[k]-v))*1e10)/1e10);
         if(lo>1e-8) line.push(at(lo));
         end(); changed=true;
         if(hi<1-1e-8) line.push(at(hi));
       }
     }
-    a=b; x=b[0]*sx-cx; y=b[1]*sy-cy;
-    if(x*x+y*y>=edge) line.push(b); else changed=true;
+    a=b; ra=rb; x=b[0]*sx-cx; y=b[1]*sy-cy;
+    if(x*x+y*y>=ra*ra-1e-6*ra) line.push(b); else changed=true;
   }
   end();
   return changed?parts:null;
@@ -467,6 +516,11 @@ function diaryBackupRows(data,stickers){
       }
       Object.assign(value,{color,width,marker,points:clean});
       if(item.linear===true) value.linear=true;
+      if(item.pressures!==undefined){
+        const ps=item.pressures;
+        if(marker||!value.linear||!Array.isArray(ps)||ps.length!==points.length||!ps.every(p=>range(p,0,1))) return null;
+        value.pressures=ps;
+      }
     }
     rows.push({key,value});
   }
