@@ -2509,6 +2509,51 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('다른 앱, 외부 요청, 쓰기 요청은 가로채지 않음',!request(scope+'../other/') && !request('https://example.org/data') && !request(scope,'POST'));
 }
 
+{
+  section('설정의 동기화 확인');
+  const account='u_sync-check', original=baseState({diaryNotes:[{id:'dn:2026-12',text:'기존 메모',updatedAt:5}]});
+  const rows=new Map([[account,{data:original,updated_at:'2026-12-01T00:00:00Z'}]]);
+  const writes=[], removed=[];
+  let denyInsert=false, failUpdate=false, conflicts=0;
+  const mock={createClient:()=>({
+    auth:{getSession:async()=>({data:{session:{user:{id:'sync-check'}}}}),onAuthStateChange(){}},
+    channel:()=>({on(){return this;},subscribe(){return this;}}),
+    from(){
+      const conditions={};
+      let action='read', payload;
+      return {
+        select(){return this;},eq(k,v){conditions[k]=v;return this;},
+        upsert(data,opts){action='insert';payload=data;conditions.id=data.id;ck('생성 시 동일 키 덮어쓰기 방지',opts?.ignoreDuplicates===true);return this;},
+        update(data){action='update';payload=data;return this;},
+        delete(){action='delete';return this;},
+        async maybeSingle(){
+          const id=conditions.id, row=rows.get(id);
+          if(action==='read')return {data:structuredClone(row)};
+          writes.push(id);
+          if(action==='delete'){removed.push(id);rows.delete(id);return {data:{id}};}
+          if(action==='insert' && (row || denyInsert))return {data:null};
+          if(action==='update' && failUpdate)throw Error('오프라인');
+          if(action==='update' && conditions.updated_at!==row.updated_at){conflicts++;return {data:null};}
+          rows.set(id,payload);return {data:{updated_at:payload.updated_at}};
+        }
+      };
+    }
+  })};
+  const {window:w,$,getErr}=boot(null,{supabase:mock});
+  await sleep(0);
+  $('.nav[data-view=settings]').click();
+  const check=async()=>{await $('#cf-check').onclick();return $('#cf-check').parentElement.textContent;};
+  ck('사용자가 확인하기 전에는 임시 행을 만들지 않음',writes.length===0);
+  ck('정상 저장과 이전 버전 쓰기 거절 후 임시 데이터 삭제',(await check()).includes('임시 메모를 삭제했습니다.') && conflicts===1 && rows.size===1);
+  failUpdate=true;
+  ck('수정에 실패해도 생성된 행 정리',(await check()).includes('확인하지 못했습니다') && removed.length===2 && rows.size===1);
+  denyInsert=true;
+  ck('생성이 거부된 행은 삭제하지 않음',(await check()).includes('저장하지 못했습니다') && removed.length===2);
+  ck('모든 쓰기와 삭제 범위는 새 임시 키뿐',writes.every(key=>key.startsWith(account+':check:')) && new Set(writes).size===3 && rows.get(account).data===original);
+  ck('동기화 확인 후 버튼 활성화와 런타임 오류 없음',!$('#cf-check').disabled && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

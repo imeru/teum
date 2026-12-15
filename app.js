@@ -3321,6 +3321,21 @@
     </div>`);
     if(card.querySelector('#cf-google')) card.querySelector('#cf-google').onclick=googleLogin;
     if(card.querySelector('#cf-logout')) card.querySelector('#cf-logout').onclick=googleLogout;
+    if(authUser && !authUser._offline && supa && syncKey()){
+      const check=el(`<div class="row" style="align-items:center">
+        <button class="btn sm" id="cf-check">동기화 확인</button>
+        <span class="note" role="status" style="flex:1">임시 메모로 저장과 불러오기를 확인한 뒤 삭제합니다.</span>
+      </div>`);
+      const button=check.querySelector('button'), status=check.querySelector('[role=status]');
+      button.onclick=async()=>{
+        button.disabled=true;
+        status.textContent='서버 연결을 확인하고 있습니다.';
+        try{ status.textContent=await checkCloudSync(); }
+        catch(err){ status.textContent='동기화를 확인하지 못했습니다. 연결 후 다시 시도하세요.'; }
+        finally{ button.disabled=false; }
+      };
+      card.insertBefore(check,card.lastElementChild);
+    }
     return card;
   }
   function settingsInstallCard(){
@@ -3794,6 +3809,51 @@
     clearTimeout(syncTimer);
     syncTimer=setTimeout(()=>{ if(key===syncKey() && !authUser?._offline) return cloudPush(false); },1200);
   }
+  // 실제 저장과 연결 확인에서 같은 버전 검사와 시각 형식을 사용한다.
+  function writeCloudRow(client,key,base,data){
+    const stamp=new Date(Math.max(Date.now(),(Date.parse(base.stamp)||0)+1)).toISOString();
+    const payload={data,updated_at:stamp};
+    let query;
+    if(base.exists){
+      query=client.from('flowdo').update(payload).eq('id',key);
+      query=base.stamp==null?query.is('updated_at',null):query.eq('updated_at',base.stamp);
+    }else{
+      query=client.from('flowdo').upsert({id:key,...payload},{ignoreDuplicates:true});
+    }
+    return query.select('updated_at').maybeSingle();
+  }
+  async function checkCloudSync(){
+    const client=supa, account=syncKey();
+    const active=()=>account && account===syncKey() && client===supa && authUser && !authUser._offline;
+    if(!active()) return '로그인 후 다시 시도하세요.';
+    const main=await client.from('flowdo').select('updated_at').eq('id',account).maybeSingle();
+    if(main.error || !active()) return '계정의 동기화 정보를 읽지 못했습니다.';
+    // 사용자 데이터와 스냅샷을 건드리지 않는다. 생성에 성공한 고유 행만 정리한다.
+    const id=account+':check:'+crypto.randomUUID();
+    const sample=text=>({diaryNotes:[{id:'dn:day:2000-01-01',text,updatedAt:Date.now()}]});
+    const created=await writeCloudRow(client,id,{exists:false},sample('확인'));
+    if(created.error || !created.data) return '임시 메모를 저장하지 못했습니다. 서버 연결과 쓰기 권한을 확인하세요.';
+    let result='동기화 확인 중 연결이 끊어졌습니다.', cleaned=false;
+    try{
+      if(!active()) throw Error();
+      const base={exists:true,stamp:created.data.updated_at};
+      const updated=await writeCloudRow(client,id,base,sample('수정'));
+      if(updated.error || !updated.data || !active()) throw Error();
+      const stale=await writeCloudRow(client,id,base,sample('이전 버전'));
+      if(stale.error || stale.data || !active()) throw Error();
+      const read=await client.from('flowdo').select('data').eq('id',id).maybeSingle();
+      if(read.error || read.data?.data?.diaryNotes?.[0]?.text!=='수정') throw Error();
+      result='저장, 수정, 불러오기와 충돌 방지를 확인했습니다.';
+    }catch(err){
+      result='저장 후 수정, 불러오기 또는 충돌 방지를 확인하지 못했습니다.';
+    }finally{
+      try{
+        const removed=await client.from('flowdo').delete().eq('id',id).select('id').maybeSingle();
+        cleaned=!removed.error && removed.data?.id===id;
+      }catch(_){}
+    }
+    return cleaned?result+' 임시 메모를 삭제했습니다.':result+' 임시 메모 삭제를 확인하지 못했습니다.';
+  }
   async function cloudPush(manual){
     if(!supa||!syncKey()){ if(manual) alert('먼저 연결(또는 로그인)을 설정하세요.'); return; }
     const key=syncKey(), client=supa, base=syncBase;
@@ -3804,16 +3864,7 @@
     try{
       // 두 기기가 같은 행을 편집하면 먼저 반영된 변경을 받은 다음 병합해야 한다.
       // updated_at은 timestamptz다. 기기 시계가 느려도 직전 버전과 다른 ISO 시각을 보낸다.
-      const stamp=new Date(Math.max(Date.now(),(Date.parse(base.stamp)||0)+1)).toISOString();
-      const payload={data:state,updated_at:stamp};
-      let query;
-      if(base.exists){
-        query=client.from('flowdo').update(payload).eq('id',key);
-        query=base.stamp==null?query.is('updated_at',null):query.eq('updated_at',base.stamp);
-      }else{
-        query=client.from('flowdo').upsert({id:key,...payload},{ignoreDuplicates:true});
-      }
-      const {data,error}=await query.select('updated_at').maybeSingle();
+      const {data,error}=await writeCloudRow(client,key,base,state);
       if(client!==supa || key!==syncKey() || base!==syncBase || authUser?._offline) return;
       if(error) throw error;
       if(!data){
