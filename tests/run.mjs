@@ -2157,6 +2157,67 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+{
+  section('스티커 직접 확대와 회전');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
+  Object.defineProperty(w.navigator,'maxTouchPoints',{value:5});
+  const [layer,right]=$$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  right.getBoundingClientRect=()=>new w.DOMRect(724,0,724,912);
+  const sticker=()=>$('.diary-ink use');
+  const key='flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS);
+  const saved=()=>JSON.parse(w.localStorage.getItem(key))[0];
+  const zoom=()=>$('.diary-zoom-reset').textContent;
+  const ptr=(id,type,x,y,target=layer,kind='touch')=>{
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:kind}});
+    target.dispatchEvent(e);
+  };
+  $('[data-tool=sticker]').click(); $('[data-art=deco-cat]').click();
+  for(const type of ['down','up']) ptr(8,type,300,320,layer,'pen');
+  ck('터치 기기는 펜으로 붙여도 삭제와 제스처 안내만 표시',
+    $('.diary-sticker-edit')?.textContent.includes('두 손가락') && !!$('[data-remove]') &&
+    !$('.diary-sticker-edit :is([data-size],[data-turn],input,.diary-angle)'));
+  ptr(1,'down',300,320,sticker()); ptr(1,'move',320,340);
+  ptr(2,'down',380,340); ptr(2,'move',380,400); ptr(2,'move',320,460);
+  ck('한 손가락 이동에서 이어서 크기와 각도를 동시에 미리 표시',sticker().getAttribute('width')==='118' &&
+    sticker().getAttribute('transform').endsWith('rotate(90)') && saved().size===59 && saved().angle===0 && w.syncBusy());
+  ptr(1,'up',320,340); ptr(2,'move',500,620); ptr(2,'up',500,620);
+  ck('나머지 손가락이 움직여도 스티커와 지면이 밀리지 않음',saved().x===320 && saved().y===340 &&
+    saved().size===118 && saved().angle===90 && zoom()==='100%' && !$('.diary.zooming'));
+  $('[data-tool=undo]').click();
+  ck('드래그부터 확대와 회전까지 한 번에 실행 취소',saved().x===300 && saved().y===320 && saved().size===59 && saved().angle===0);
+  $('[data-tool=redo]').click();
+  ck('다시 실행으로 위치와 크기, 각도 복원',saved().x===320 && saved().y===340 && saved().size===118 && saved().angle===90);
+  // 두 손가락이 모두 스티커 밖에 있어도 가운데에 둔 항목이 우선이다.
+  ptr(1,'down',220,340); ptr(2,'down',420,340);
+  ptr(1,'move',320,390); ptr(2,'move',320,290); ptr(2,'up',320,290); ptr(1,'up',320,390);
+  ck('스티커 양옆에서 오므리며 반시계 방향 회전',saved().size===59 && saved().angle===0 && zoom()==='100%');
+  const original=saved().updatedAt;
+  ptr(1,'down',200,340); ptr(2,'down',320,340,sticker());
+  ptr(1,'move',320,460);
+  ck('두 번째 손가락으로 직접 짚은 스티커도 회전',sticker().getAttribute('transform').endsWith('rotate(270)'));
+  ptr(2,'cancel',320,340); ptr(1,'up',320,460);
+  ck('포인터 취소 시 원복하고 저장이나 동기화 잠금 없음',sticker().getAttribute('transform').endsWith('rotate(0)') &&
+    saved().updatedAt===original && !w.syncBusy());
+  ptr(1,'down',320,340,sticker()); ptr(2,'down',380,340); ptr(3,'down',500,555); ptr(3,'up',500,555);
+  ptr(2,'move',520,340); ptr(2,'up',520,340); ptr(1,'up',320,340);
+  ck('세 번째 터치는 무시하고 최대 크기에서도 고정한 지점 유지',saved().size===150 && saved().x===320 && saved().y===340);
+  ptr(1,'down',450,680); ptr(2,'down',550,680);
+  ptr(2,'move',650,680); ptr(2,'up',650,680); ptr(1,'up',450,680);
+  ck('선택 중에도 다른 곳에서는 지면만 확대',zoom()==='200%' && saved().size===150 && saved().angle===0);
+  const rect=new w.DOMRect(-40,-20,1448,912);
+  const pair=w.diaryFingerPair, photo={x:100,y:300,size:128,image:'photo',angle:315};
+  const start=pair([160,280],[210,280]);
+  const enlarged=w.pinchDiarySticker(photo,rect,start,pair([160,280],[160,410]));
+  ck('확대된 비대칭 지면에서 사진 크기 제한과 360도 경계 처리',enlarged.size===240 &&
+    enlarged.angle===45 && enlarged.x===100 && enlarged.y===300);
+  const small=w.pinchDiarySticker(photo,rect,start,pair([160,280],[160,275]));
+  ck('최소 크기에서도 손가락 위치와 기존 회전을 반영',small.size===28 && small.angle===225 && small.x===100 && small.y===300);
+  ck('스티커 제스처 런타임 오류 없음',!getErr());
+  w.close();
+}
+
 // ───────────────────────── 주간 다이어리 필기 회귀 ─────────────────────────
 {
   section('주간 다이어리 필기');

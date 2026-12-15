@@ -811,6 +811,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-palette label{padding:9px 3px;cursor:pointer}
 .diary-palette input{margin:0;accent-color:#153349;width:18px;height:18px}
 .diary-sticker-edit{padding:7px 10px;display:grid;grid-template-columns:1fr auto;align-items:center;font-size:22px}
+.diary-sticker-edit>span{padding:0 10px 0 6px;font-size:14px;color:var(--sub)}
 .diary-sticker-edit.above{top:calc(70px + env(safe-area-inset-top));bottom:auto}
 .diary-sticker-actions{grid-column:1/-1;justify-content:space-between;border-bottom:1px solid #c7c4be77}
 .diary-sticker-edit label,.diary-sticker-edit .diary-angle{font-size:14px;font-variant-numeric:tabular-nums}

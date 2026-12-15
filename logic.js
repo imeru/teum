@@ -332,6 +332,23 @@ function diaryPoint(rect,x,y){
   const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*10)/10;
   return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
 }
+// 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.
+function diaryFingerPair([x1,y1],[x2,y2]){
+  return {x:(x1+x2)/2,y:(y1+y2)/2,distance:Math.max(1,Math.hypot(x2-x1,y2-y1)),angle:Math.atan2(y2-y1,x2-x1)};
+}
+function pinchDiarySticker(item,rect,start,pair){
+  // 처음 잡은 지점을 기준으로 변환해 한 손가락을 고정하고 돌려도 스티커가 밀리지 않게 한다.
+  const size=Math.min(item.image?240:150,Math.max(28,Math.round(item.size*pair.distance/start.distance)));
+  const turn=pair.angle-start.angle, scale=size/item.size;
+  const c=Math.cos(turn)*scale, s=Math.sin(turn)*scale;
+  const dx=rect.left+item.x*rect.width/724-start.x, dy=rect.top+item.y*rect.height/912-start.y;
+  // 상한과 하한에서도 중심에 가까운 손가락을 따라가도록 남는 간격을 나눠 보정한다.
+  const along=(dx*Math.cos(start.angle)+dy*Math.sin(start.angle))/start.distance;
+  const extra=(pair.distance-start.distance*scale)*Math.min(.5,Math.max(-.5,along));
+  const [x,y]=diaryPoint(rect,pair.x+dx*c-dy*s+extra*Math.cos(pair.angle),pair.y+dx*s+dy*c+extra*Math.sin(pair.angle));
+  return {...item,x:Math.min(708,Math.max(16,x)),y:Math.min(896,Math.max(16,y)),
+    size,angle:(Math.round(item.angle+turn*180/Math.PI)+360)%360};
+}
 function diaryPath(points,linear=false){
   let path='M'+points[0];
   if(points.length===1) return path+'l.01 0';

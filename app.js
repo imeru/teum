@@ -1137,10 +1137,9 @@
       item.text=note.value; item.updatedAt=Math.max(Date.now(),(item.updatedAt||0)+1);
       save(); // 입력 중엔 기존 textarea와 IME 조합을 유지한다.
     };
-    const scrollExtent=mountDiaryZoom(book,scroll);
-    mountDiaryInk(book,period.key,scrollExtent);
+    mountDiaryInk(book,period.key,scroll);
   }
-  function mountDiaryZoom(book,old){
+  function mountDiaryZoom(book,old,beginPinch){
     const q=s=>book.querySelector(s), view=q('.diary-scroll'), spread=q('.diary-spread');
     const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
     const fingers=new Map();
@@ -1170,35 +1169,38 @@
     plus.onclick=()=>step(scale+.25);
     reset.onclick=()=>step(1);
     zoom(old?.scale||1,old?.left||0,old?.top||0);
-    function pair(){
-      const [a,b]=fingers.values(), rect=view.getBoundingClientRect();
-      return {x:(a[0]+b[0])/2-rect.left,y:(a[1]+b[1])/2-rect.top,
-        distance:Math.max(1,Math.hypot(a[0]-b[0],a[1]-b[1]))};
+    function zoomPage(p){
+      const rect=view.getBoundingClientRect(), initial=scale;
+      const x=(view.scrollLeft+p.x-rect.left)/scale,y=(view.scrollTop+p.y-rect.top)/scale;
+      return {move(pair){
+        const next=Math.min(3,Math.max(1,initial*pair.distance/p.distance));
+        zoom(next,x*next-pair.x+rect.left,y*next-pair.y+rect.top);
+      }};
     }
     view.addEventListener('pointerdown',e=>{
-      if(e.pointerType!=='touch'||(diaryGesture&&diaryGesture.kind!=='touch')) return;
+      if(e.pointerType!=='touch'||book.classList.contains('zooming')||(diaryGesture&&diaryGesture.kind!=='touch')) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
       if(fingers.size!==2) return;
+      // 두 손가락이 모두 떨어질 때까지 조작 대상을 바꾸지 않는다.
       book.classList.add('zooming');
-      book.dispatchEvent(new Event('diarypinch'));
-      const p=pair();
-      start={...p,scale,x:(view.scrollLeft+p.x)/scale,y:(view.scrollTop+p.y)/scale};
+      const p=diaryFingerPair(...fingers.values());
+      start=beginPinch(p,e.target)||zoomPage(p);
       e.preventDefault();
     },true);
     view.addEventListener('pointermove',e=>{
       if(!fingers.has(e.pointerId)) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
       if(!start||fingers.size!==2) return;
-      const p=pair(), next=Math.min(3,Math.max(1,start.scale*p.distance/start.distance));
-      zoom(next,start.x*next-p.x,start.y*next-p.y);
+      start.move(diaryFingerPair(...fingers.values()));
       e.preventDefault();
     },true);
     function end(e){
       if(!fingers.delete(e.pointerId)) return;
-      if(fingers.size<2) start=null;
+      start?.finish?.(e.type==='pointerup');
+      start=null;
       if(!fingers.size) book.classList.remove('zooming');
     }
-    for(const type of ['pointerup','pointercancel']) view.addEventListener(type,end,true);
+    for(const type of ['pointerup','pointercancel','lostpointercapture']) view.addEventListener(type,end,true);
     // iPad에서 두 손가락을 사용하는 동안 브라우저 전체가 함께 확대되는 것을 막는다.
     for(const type of ['touchstart','touchmove']) view.addEventListener(type,e=>{
       if(e.touches.length>1 && e.cancelable) e.preventDefault();
@@ -2024,13 +2026,13 @@
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
       <p>펜이나 형광펜을 고른 후 양쪽 페이지에 쓰세요. 색상 버튼에서 굵기와 손가락 필기를 설정할 수 있습니다.</p>
-      <p>스티커나 ‘내 사진 추가’를 고른 뒤 원하는 곳을 누르세요. 선택 도구로 다시 누르면 크기와 각도를 조절할 수 있습니다. 화살표는 15°씩 회전하고 각도 숫자를 누르면 0°로 돌아갑니다.</p>
+      <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
       <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 두 모드 모두 손가락으로 지울 수 있습니다.</p>
       <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
-      <p>두 손가락을 벌려 확대하고 두 손가락을 함께 움직여 지면을 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
+      <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
   }
-  function mountDiaryInk(book,periodKey,scrollExtent){
+  function mountDiaryInk(book,periodKey,scroll){
     const key=diaryOwner()+':'+periodKey;
     diaryResize?.disconnect();
     const sheets=[...book.querySelectorAll('.diary-sheet')];
@@ -2053,6 +2055,7 @@
     const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
     const svgNS='http://www.w3.org/2000/svg';
     const nodes=new Map();
+    const scrollExtent=mountDiaryZoom(book,scroll,beginPinch);
     // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
     function positionSticker(node,item){
       const rect=layers[item.side].getBoundingClientRect();
@@ -2206,15 +2209,29 @@
       popup.querySelector('input').onchange=e=>{diaryPen.finger=e.target.checked;};
       update();
     }
-    function showSticker(id){
+    function showSticker(id,kind){
       selected=id; nodes.get(id)?.classList.add('chosen');
-      const popup=diaryPopup(`<div class="diary-sticker-actions">
+      const remove=`<button aria-label="스티커 삭제" data-remove>${svgIco('trash')}</button>`;
+      const direct=kind==='touch'||navigator.maxTouchPoints>0;
+      const popup=diaryPopup(direct?`<span>두 손가락으로 크기 조절과 회전</span>${remove}`:`<div class="diary-sticker-actions">
         <button aria-label="작게" data-size="-10">−</button><button aria-label="크게" data-size="10">＋</button>
         <button aria-label="반시계 방향 회전" title="왼쪽으로 15°" data-turn="-15">↺</button>
         <button aria-label="회전" title="오른쪽으로 15°" data-turn="15">↻</button>
-        <button aria-label="스티커 삭제" data-remove>${svgIco('trash')}</button></div>
+        ${remove}</div>
         <label>회전<input type="range" min="-180" max="180" step="1" aria-label="회전 각도"></label>
         <button class="diary-angle" aria-label="회전 초기화" title="0°로 되돌리기"></button>`,'diary-sticker-edit');
+      popup.querySelector('[data-remove]').onclick=()=>{
+        const before=page.items.get(id);
+        if(!before || !current() || diaryGesture) return;
+        commit([{id,before,after:null}]);
+        popup.remove(); selected='';
+      };
+      if(!direct) mouseControls(popup,id);
+      const box=nodes.get(id).getBoundingClientRect(), panel=popup.getBoundingClientRect();
+      if(box.bottom>panel.top-12 && box.right>panel.left && box.left<panel.right) popup.classList.add('above');
+    }
+    // 터치 입력이 없는 기기에서도 스티커를 편집할 수 있게 한다.
+    function mouseControls(popup,id){
       const slider=popup.querySelector('input'), readout=popup.querySelector('.diary-angle');
       function update(item){
         slider.value=item.angle>180?item.angle-360:item.angle;
@@ -2225,16 +2242,14 @@
       function edit(changes){
         const before=page.items.get(id);
         if(!before || !current() || !popup.isConnected) return;
-        const after=changes?{...before,...changes}:null;
-        if(!after||before.angle!==after.angle||before.size!==after.size) commit([{id,before,after}]);
-        if(after) update(after);
-        else{ popup.remove(); selected=''; }
+        const after={...before,...changes};
+        if(before.angle!==after.angle||before.size!==after.size) commit([{id,before,after}]);
+        update(after);
       }
-      popup.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+      popup.querySelectorAll('button:not([data-remove])').forEach(b=>b.onclick=()=>{
         const item=page.items.get(id);
         if(!item) return;
-        if(b.hasAttribute('data-remove')) edit(null);
-        else if(b.dataset.size) edit({size:Math.min(item.image?240:150,Math.max(28,item.size+Number(b.dataset.size)))});
+        if(b.dataset.size) edit({size:Math.min(item.image?240:150,Math.max(28,item.size+Number(b.dataset.size)))});
         else edit({angle:b.dataset.turn?(item.angle+Number(b.dataset.turn)+360)%360:0});
       });
       // 드래그 중에는 화면만 갱신하고 손을 떼면 실행 취소 한 건으로 기록한다.
@@ -2250,8 +2265,6 @@
         if(item){ update(item); paint(item); }
       };
       update(page.items.get(id));
-      const box=nodes.get(id).getBoundingClientRect(), panel=popup.getBoundingClientRect();
-      if(box.bottom>panel.top-12 && box.right>panel.left && box.left<panel.right) popup.classList.add('above');
     }
     book.addEventListener('click',e=>{
       if(selected && !e.target.closest('.diary-sticker-edit,.diary-ink')){
@@ -2423,6 +2436,48 @@
       }
       commit(batch);
     }
+    function stickerBetween(pair){
+      // 작은 스티커는 두 손가락이 모두 바깥에 닿을 수 있다. 겹치면 위에 보이는 것부터 찾는다.
+      for(const layer of layers){
+        const r=layer.getBoundingClientRect();
+        if(!r.width||!r.height||pair.x<r.left||pair.x>r.right||pair.y<r.top||pair.y>r.bottom) continue;
+        const sx=r.width/724, sy=r.height/912;
+        for(let node=layer.lastElementChild;node;node=node.previousElementSibling){
+          const item=page.items.get(node.dataset.id);
+          if(!item?.emoji) continue;
+          const size=item.size*Math.sqrt(sx*sy), aspect=+node.dataset.aspect||1;
+          if(touchesDiarySticker(pair.x-r.left-item.x*sx,pair.y-r.top-item.y*sy,
+            size*Math.min(1,aspect),size*Math.min(1,1/aspect),item.angle,8)) return item;
+        }
+      }
+    }
+    function beginPinch(start,target){
+      if(!current()||!page.ready) return;
+      if(diaryPen.tool!=='select'){
+        if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
+        return;
+      }
+      const before=diaryGesture?.before||page.items.get(target.dataset.id)||stickerBetween(start);
+      if(!before?.emoji) return;
+      // 한 손가락으로 먼저 움직였다면 현재 위치에서 이어 가되, 취소할 때는 처음 위치까지 복원한다.
+      const item=diaryGesture?.item||before, rect=layers[item.side].getBoundingClientRect();
+      if(!rect.width||!rect.height) return;
+      q('.diary-popup')?.remove();
+      if(selected!==item.id) nodes.get(selected)?.classList.remove('chosen');
+      selected=item.id;
+      const g=diaryGesture={id:item.id,tool:'select',kind:'touch',before,item};
+      paint(item);
+      return {
+        move(pair){
+          if(g!==diaryGesture||!current()) return;
+          g.item=pinchDiarySticker(item,rect,start,pair);
+          paint(g.item);
+        },
+        finish(done){
+          if(g===diaryGesture&&current()) finishGesture(g,done);
+        }
+      };
+    }
     function move(e){
       const g=diaryGesture;
       if(!g || g.pointer!==e.pointerId || !current()) return;
@@ -2455,23 +2510,23 @@
       const g=diaryGesture;
       if(!g || g.pointer!==e.pointerId || !current()) return;
       if(e.type==='pointerup') move(e);
+      finishGesture(g,e.type==='pointerup');
+    }
+    function finishGesture(g,done){
       diaryGesture=null;
       ring.hidden=true;
       if(page.incoming) queueMicrotask(receivePending);
-      if(e.type!=='pointerup'){ refresh(); return; }
+      if(!done){ selected=''; refresh(); return; }
       if(g.tool==='eraser'){ finishErase(g); return; }
-      if(!g.before || g.before.x!==g.item.x || g.before.y!==g.item.y || g.before.side!==g.item.side)
+      if(!g.before || ['x','y','side','size','angle'].some(k=>g.before[k]!==g.item[k]))
         commit([{id:g.id,before:g.before,after:g.item}]);
-      if(g.item.emoji){setTool('select'); showSticker(g.id);}
+      if(g.item.emoji){setTool('select'); showSticker(g.id,g.kind);}
     }
     layers.forEach((layer,i)=>{
       layer.addEventListener('pointerdown',e=>down(e,i));
       layer.addEventListener('pointermove',move);
       for(const type of ['pointerup','pointercancel','lostpointercapture']) layer.addEventListener(type,up);
       layer.onclick=e=>e.stopPropagation();
-    });
-    book.addEventListener('diarypinch',()=>{
-      if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
     });
     renderTools();
     if(page.ready){ receivePending(); refresh(); return; }
