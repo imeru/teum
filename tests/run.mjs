@@ -2213,6 +2213,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const size0=+sticker.getAttribute('font-size'); w.document.querySelector('.diary-sticker-edit button[aria-label="크게"]').click();
   sticker=layers[1].querySelector('text');
   ck('스티커 선택 팝업에서 크기 조절',+sticker.getAttribute('font-size')===size0+10);
+  const angle=w.document.querySelector('.diary-sticker-edit input[type=range]');
+  const savedAngle=()=>ink().find(item=>item.emoji)?.angle;
+  w.document.querySelector('.diary-sticker-edit [data-turn="-15"]').click();
+  ck('왼쪽으로 15도 회전하고 각도 표시',savedAngle()===345 && angle.value==='-15');
+  w.document.querySelector('.diary-sticker-edit [data-turn="15"]').click();
+  ck('오른쪽으로 15도 돌리면 원위치',savedAngle()===0 && angle.value==='0');
+  for(const n of [14,32,-47]){angle.value=n;angle.dispatchEvent(new w.Event('input'));}
+  ck('드래그 중에는 각도만 미리 표시하고 저장 보류',savedAngle()===0 && sticker.getAttribute('transform').endsWith('rotate(-47)'));
+  angle.dispatchEvent(new w.Event('change'));
+  ck('손을 떼면 최종 각도만 저장',savedAngle()===313 && w.document.querySelector('.diary-angle').textContent==='-47°');
+  w.document.querySelector('.diary-angle').click();
+  ck('각도 숫자를 누르면 회전 초기화',savedAngle()===0);
+  w.document.querySelector('[data-tool=undo]').click();
+  ck('초기화 취소로 이전 각도 복원',savedAngle()===313);
+  w.document.querySelector('[data-tool=undo]').click();
+  ck('연속 드래그를 한 번에 취소',savedAngle()===0);
   w.document.querySelector('[data-tool=select]').click();
   w.document.querySelector('button[data-tool=sticker]').click();
   const art=[...w.document.querySelectorAll('.diary-art button')], emojis=[...w.document.querySelectorAll('.diary-stickers button')];
@@ -2223,6 +2239,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.document.querySelector('button[data-art=deco-cafe]').click();
   ptr(layers[0],'pointerdown',150,150,'pen',28); ptr(layers[0],'pointerup',150,150,'pen',28);
   ck('커피 스티커를 로컬 벡터로 삽입', layers[0].querySelector('use')?.getAttribute('href')==='#deco-cafe' && ink().some(item=>item.emoji==='deco-cafe'));
+  w.document.querySelector('.diary-sticker-edit [aria-label="회전"]').click();
+  ck('종이 스티커에도 회전 적용',layers[0].querySelector('use').getAttribute('transform').endsWith('rotate(15)'));
   w.document.querySelector('.diary-sticker-edit [aria-label="스티커 삭제"]').click();
   ck('선택한 스티커만 지우고 이모티콘은 남김',!layers[0].querySelector('use') && !!layers[1].querySelector('text'));
 
@@ -2422,6 +2440,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   for(let i=0;i<2;i++) await $('#inkFile').onchange({target:{files:[file]}});
   const saved=JSON.parse(w.localStorage.getItem(storageKey));
   ck('중복 백업을 복원해도 원본 획과 스티커 각각 하나 유지', saved.length===2 && saved[0].width===2.5 && saved[1].emoji==='⭐');
+  const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const photo={...sticker,id:'photo1',emoji:'photo',image,angle:315,size:172};
+  ck('사진 크기와 회전 정보 보존', w.diaryPhotoSize(image)?.join() === '1,1' && parse(photo)?.[0].value.angle===315);
+  ck('사진 대신 원격 링크, 임의 SVG 또는 과대 데이터가 든 백업 거부',
+    ['https://example.org/test.png','data:image/svg+xml,<svg/>',image+'a'.repeat(131072)].every(src=>!parse({...photo,image:src})));
+  ck('회전한 직사각형의 빈 모서리는 지워지지 않음',!w.touchesDiarySticker(57,-57,160,40,45,10)&&w.touchesDiarySticker(57,57,160,40,45,10));
+  const photoFile={text:async()=>JSON.stringify(pack([{key,value:photo}]))};
+  await $('#inkFile').onchange({target:{files:[photoFile]}});
+  const photoKey='flowdo.diary.ink.v1:'+owner+':photo:'+key;
+  ck('사진 복원 시 구버전 필기 저장소와 분리',JSON.parse(w.localStorage.getItem(photoKey))?.[0].image===image &&
+    !w.localStorage.getItem(storageKey).includes(image));
+  $('#expInk').click();await sleep(0);
+  const mixed=await new Promise(resolve=>{const r=new w.FileReader();r.onload=()=>resolve(JSON.parse(r.result));r.readAsText(blob);});
+  ck('통합 필기 백업에 실제 지면 키와 사진 축소본 포함',mixed.rows.length===3&&mixed.rows.every(r=>r.key===key)&&!!w.diaryBackupRows(mixed,['⭐']));
+  $('.nav[data-view=diary]').click(); $('[data-mode=month]').click();
+  $('.diary-range').click();$('.date-picker input').value=key+'-10';$('.date-picker input').dispatchEvent(new w.Event('change'));
+  const node=$('.diary-ink image');
+  ck('복원한 사진 스티커의 이미지와 각도 표시',node?.getAttribute('href')===image&&node.getAttribute('transform').endsWith('rotate(315)'));
+  const layer=node.parentNode;
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  for(const type of ['pointerdown','pointerup']){
+    const ev=new w.MouseEvent(type,{bubbles:true,button:0,clientX:50,clientY:22});
+    Object.defineProperties(ev,{pointerId:{value:1},pointerType:{value:'pen'}});
+    node.dispatchEvent(ev);
+  }
+  $('.diary-sticker-edit [data-remove]').click();
+  ck('사진 삭제 후 좌표와 이미지 없이 삭제 정보만 보존',JSON.parse(w.localStorage.getItem(photoKey))[0].deleted && !w.localStorage.getItem(photoKey).includes(image));
+  $('[data-tool=undo]').click();
+  ck('사진 삭제를 취소하면 원본 각도 복원',JSON.parse(w.localStorage.getItem(photoKey))[0].angle===315);
   ck('백업 런타임 오류 없음', !getErr());
   w.close();
 }
@@ -2769,6 +2816,85 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('생성이 거부된 행은 삭제하지 않음',(await check()).includes('저장하지 못했습니다') && removed.length===2);
   ck('모든 쓰기와 삭제 범위는 새 임시 키뿐',writes.every(key=>key.startsWith(account+':check:')) && new Set(writes).size===3 && rows.get(account).data===original);
   ck('동기화 확인 후 버튼 활성화와 런타임 오류 없음',!$('#cf-check').disabled && !getErr());
+  w.close();
+}
+
+{
+  section('월간, 주간, 일간 PDF 저장 버튼');
+  const ds='2026-12-15';
+  const task={id:'early',title:'이른 일정',status:'next',priority:3,tags:[],createdAt:1,updatedAt:1,block:{date:ds,start:360,duration:30}};
+  const {window:w,$,getErr}=boot(baseState({tasks:[task]}),{lastview:'diary'});
+  const downloads=[],labels=[];
+  let current;
+  const ctx={measureText:value=>({width:String(value).length*10}),fillText:value=>labels.push(String(value)),
+    fillRect(){},scale(){},save(){},restore(){},beginPath(){},rect(){},clip(){},strokeRect(){}};
+  w.HTMLCanvasElement.prototype.getContext=()=>ctx;
+  w.HTMLCanvasElement.prototype.toBlob=fn=>fn({type:'image/jpeg',arrayBuffer:async()=>new w.Uint8Array([255,216,255,217]).buffer});
+  w.URL.createObjectURL=blob=>{ current=blob;return 'blob:diary'; };
+  w.HTMLAnchorElement.prototype.click=function(){downloads.push([this.download,current.type]);};
+  $('.diary-range').click(); $('.date-picker input').value=ds; $('.date-picker input').dispatchEvent(new w.Event('change'));
+  for(const mode of ['month','week','day']){
+    $('[data-mode='+mode+']').click();
+    $('#diaryNote').value='시작\n'+'첫 장 이후\n'.repeat(36)+'마지막 메모';
+    $('#diaryNote').dispatchEvent(new w.Event('input'));
+    labels.length=0;
+    $('#diaryMore').click(); $('#diaryPdf').click();
+    await sleep(0);
+    const file=downloads.at(-1);
+    ck(mode+' PDF 이름과 형식 확인',file?.[0].startsWith('TEUM-'+mode+'-2026-12') && file[0].endsWith('.pdf')&&file[1]==='application/pdf');
+    ck(mode+' 메모의 끝까지 출력',labels.includes('마지막 메모') && labels.includes('이어지는 기록'));
+  }
+  ck('시간표 밖의 타임박스 시각을 PDF에 포함',labels.includes('06:00 이른 일정'));
+  ck('세 지면의 내보내기 중 런타임 오류 없음',downloads.length===3&&!getErr());
+  w.close();
+}
+
+{
+  section('다이어리 PDF 내보내기');
+  const w = boot().window;
+  const pages = [55, 193].map(n => new w.Uint8Array([255, 216, n, 0, 255, 217]));
+  // latin1은 문자 인덱스와 원본 바이트 위치가 일치한다.
+  const binary = bytes => Buffer.from(bytes).toString('latin1');
+  const expected = pages.map(binary);
+  const bytes = w.diaryPdfBytes(pages);
+  const pdf = binary(bytes);
+  ck('PDF 1.4 바이트 배열 반환', bytes instanceof w.Uint8Array && /^%PDF-1\.4\b/.test(pdf));
+
+  const objects = [...pdf.matchAll(/\b(\d+)\s+(\d+)\s+obj\b([\s\S]*?)\bendobj\b/g)];
+  const body = id => objects.find(m => m[1] === id)?.[3] || '';
+  const pos = Number(pdf.match(/startxref\s+(\d+)\s+%%EOF\s*$/)?.[1]);
+  const table = pdf.slice(pos).match(/^xref\s+0\s+(\d+)\s+([\s\S]*?)\btrailer\b/);
+  const rows = [...(table?.[2] || '').matchAll(/(\d+)\s+(\d+)\s+([nf])\b/g)];
+  ck('startxref가 교차 참조표를 가리키고 항목 수가 일치함',
+    rows.length === Number(table?.[1]) && rows[0]?.[3] === 'f');
+  ck('모든 사용 중인 항목이 해당 객체의 첫 바이트를 가리킴',
+    objects.length > 0 && rows.filter(r => r[3] === 'n').length === objects.length &&
+    objects.every(m => rows[+m[1]]?.[3] === 'n' && +rows[+m[1]][1] === m.index && +rows[+m[1]][2] === +m[2]));
+
+  const tree = objects.find(m => /\/Type\s*\/Pages\b/.test(m[3]))?.[3] || '';
+  const kids = tree.match(/\/Kids\s*\[([^\]]*)\]/)?.[1] || '';
+  const sheets = [...kids.matchAll(/(\d+)\s+\d+\s+R\b/g)].map(m => body(m[1]));
+  ck('페이지 트리에 서로 다른 두 페이지 등록', /\/Count\s+2\b/.test(tree) &&
+    new Set(sheets).size === 2 && sheets.length === 2 && sheets.every(s => /\/Type\s*\/Page\b/.test(s)));
+  const box = s => s.match(/\/MediaBox\s*\[([^\]]*)\]/)?.[1];
+  ck('두 페이지 모두 A4 가로 842 × 595 pt', sheets.length === 2 && sheets.every(s =>
+    (box(s) ?? box(tree) ?? '').trim().split(/\s+/).map(Number).join() === '0,0,842,595'));
+
+  const streams = objects.filter(m => /\bstream\b/.test(m[3]));
+  const data = s => s.split(/\bstream[ \t]*\r?\n/)[1] || '';
+  ck('각 스트림의 선언 길이만큼 읽으면 종료 표시가 나옴', streams.length >= 4 && streams.every(m => {
+    const len = Number(m[3].match(/\/Length\s+(\d+)\b/)?.[1]);
+    return len > 0 && /^(?:\r?\n)?endstream\b/.test(data(m[3]).slice(len));
+  }));
+  const images = streams.filter(m => /\/Subtype\s*\/Image\b/.test(m[3]));
+  ck('각 페이지가 입력 순서대로 JPEG 한 장씩 참조하고 원본 바이트를 보존함',
+    images.length === 2 && sheets.length === 2 && sheets.every((s, i) => {
+      const refs = [...s.matchAll(/(\d+)\s+\d+\s+R\b/g)].map(r => r[1]);
+      const image = images.filter(m => refs.includes(m[1]));
+      const dict = image[0]?.[3] || '';
+      return image.length === 1 && /\/Filter\s*\[?\s*\/DCTDecode\b/.test(dict) &&
+        Number(dict.match(/\/Length\s+(\d+)/)?.[1]) === expected[i].length && data(dict).startsWith(expected[i]);
+    }));
   w.close();
 }
 

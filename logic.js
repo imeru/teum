@@ -290,6 +290,43 @@ function diaryTimeline(ds,rows){
   return {start,end,blocks:blocks.map((b,i)=>({...b,...lanes[i]}))};
 }
 
+// 브라우저에서 렌더링한 JPEG 지면을 A4 가로 PDF로 묶는다. 외부 서비스에 내용을 보내지 않는다.
+function diaryPdfBytes(pages,width=2896,height=2048){
+  const parts=[], offsets=[0];
+  let length=0;
+  function add(part){
+    const bytes=typeof part==='string'?Uint8Array.from(part,c=>c.charCodeAt(0)):part;
+    parts.push(bytes); length+=bytes.length;
+  }
+  function object(id,body,stream){
+    offsets[id]=length;
+    add(id+' 0 obj\n<< '+body);
+    if(stream){
+      add(' /Length '+stream.length+' >>\nstream\n');
+      add(stream); add('\nendstream');
+    }else add(' >>');
+    add('\nendobj\n');
+  }
+  add('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n');
+  object(1,'/Type /Catalog /Pages 2 0 R');
+  const kids=pages.map((_,i)=>(3+i*3)+' 0 R').join(' ');
+  object(2,'/Type /Pages /Count '+pages.length+' /Kids ['+kids+']');
+  pages.forEach((bytes,i)=>{
+    const id=3+i*3;
+    object(id,'/Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /XObject << /Im '+(id+1)+' 0 R >> >> /Contents '+(id+2)+' 0 R');
+    object(id+1,'/Type /XObject /Subtype /Image /Width '+width+' /Height '+height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',bytes);
+    object(id+2,'','q 842 0 0 595 0 0 cm /Im Do Q');
+  });
+  const xref=length;
+  add('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');
+  for(const offset of offsets.slice(1)) add(String(offset).padStart(10,'0')+' 00000 n \n');
+  add('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n');
+  const result=new Uint8Array(length);
+  let start=0;
+  for(const part of parts){ result.set(part,start); start+=part.length; }
+  return result;
+}
+
 // 필기는 양쪽 지면 각각의 고정 좌표로 보관한다. 회전 후에도 같은 요일에 그린다.
 function diaryPoint(rect,x,y){
   const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*10)/10;
@@ -357,6 +394,24 @@ function validDiaryKey(key){
   const ds=key.length===7?key+'-01':key.slice(-10);
   return todayStr(parseDS(ds))===ds && (key.length!==10 || startOfWeekDS(ds)===ds);
 }
+// 직접 만든 스티커는 작은 PNG만 저장한다. 백업이나 서버에서 받은 임의의 URL은 열지 않는다.
+function diaryPhotoSize(src){
+  if(typeof src!=='string'||src.length>131072||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(src)) return null;
+  try{
+    const png=atob(src.slice(22));
+    const int=i=>((png.charCodeAt(i)*256+png.charCodeAt(i+1))*256+png.charCodeAt(i+2))*256+png.charCodeAt(i+3);
+    if(png.length<57||int(8)!==13||png.slice(12,16)!=='IHDR'||png.slice(-8,-4)!=='IEND') return null;
+    const w=int(16),h=int(20);
+    if(w>0&&h>0&&Math.max(w,h)<=320) return [w,h];
+  }catch(_){}
+  return null;
+}
+// 회전한 사진의 외접 사각형 안에는 사진 바깥의 여백도 들어간다.
+function touchesDiarySticker(dx,dy,width,height,angle,radius){
+  const theta=angle*Math.PI/180, c=Math.cos(theta),s=Math.sin(theta);
+  const x=Math.abs(dx*c+dy*s)-width/2, y=Math.abs(dy*c-dx*s)-height/2;
+  return Math.hypot(Math.max(0,x),Math.max(0,y))<=radius;
+}
 // 필기 파일과 서버에서 SVG에 필요한 값만 복원한다. 계정 정보나 임의 경로는 허용하지 않는다.
 function diaryBackupRows(data,stickers){
   if(data?.format!=='teum.diary.ink.v1' || !Array.isArray(data.rows)) return null;
@@ -372,7 +427,12 @@ function diaryBackupRows(data,stickers){
     const {id,side,at}=item, value={id,side,at};
     if(item.emoji){
       const {emoji,x,y,size,angle}=item;
-      if(!stickers.includes(emoji)||!point(x,y)||!range(size,28,150)||!range(angle,0,360)) return null;
+      const photo=emoji==='photo';
+      if(!point(x,y)||!range(size,28,photo?240:150)||!range(angle,0,360)) return null;
+      if(photo){
+        if(!diaryPhotoSize(item.image)) return null;
+        value.image=item.image;
+      }else if(!stickers.includes(emoji)) return null;
       Object.assign(value,{emoji,x,y,size,angle});
     }else{
       const {color,width,marker,points}=item;

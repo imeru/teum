@@ -1113,8 +1113,9 @@
     q('#diaryMore').onclick=()=>{
       const menu=diaryPopup(`<button>${svgIco('menu')} 앱 메뉴</button><button>${svgIco('plus')} 새 할 일</button>
         <button>${svgIco('plan')} ${period.name} 타임박스</button><button>${svgIco('week')} 주간 리뷰</button>
+        <button id="diaryPdf" ${diaryPage?.ready&&!pdfBusy?'':'disabled'}>${svgIco('download')} ${period.name} PDF 저장</button>
         <button>${svgIco('guide')} 필기 사용법</button><button>${svgIco('settings')} 필기 동기화 설정</button>`,'diary-menu');
-      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},diaryHelp,()=>{
+      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},()=>exportDiaryPdf(book,period),diaryHelp,()=>{
         setView('settings'); $('#inkSync').scrollIntoView?.({block:'center'}); $('#inkSync').focus();
       }];
       menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
@@ -1422,6 +1423,9 @@
   const inkStampPrefix='flowdo.diary.stamp.v1:';
   const inkSyncPrefix='flowdo.diary.sync.v1:';
   function diaryOwner(){ return authUser?.id || lastAuth()?.id || 'local'; }
+  // 이전 앱이 모르는 사진 형식 때문에 일반 필기까지 거부하지 않도록 지면별로 분리한다.
+  const photoKey='photo:';
+  function inkPeriod(key){ return key.startsWith(photoKey)?key.slice(photoKey.length):key; }
   function inkMeta(key){
     const i=key.indexOf(':');
     return [key.slice(0,i)+'#sync',key.slice(i+1)];
@@ -1463,6 +1467,8 @@
           if(value) store.put({page:key,id,value});
           else store.delete([key,id]);
         }
+        // 회전 직후 앱을 닫더라도 다음 이벤트 루프를 기다리지 않고 저장을 시작한다.
+        tx.commit?.();
       }else request=store.index('page').getAll(key);
       tx.oncomplete=()=>resolve(request?.result.map(row=>row.value));
       tx.onabort=()=>reject(tx.error);
@@ -1520,7 +1526,7 @@
     try{
       const rows=await diaryArchive(owner);
       if(owner!==diaryOwner()) return;
-      const items=new Map(rows.map(row=>[row.key+':'+row.value.id,row]));
+      const items=new Map(rows.map(({key,value})=>[inkPeriod(key)+':'+value.id,{key:inkPeriod(key),value}]));
       // 저장 공간 오류가 난 경우에도 아직 메모리에 있는 변경을 내보낼 수 있다.
       for(const page of unsavedInk.values()){
         if(!page.key.startsWith(owner+':')) continue;
@@ -1542,10 +1548,14 @@
     try{ rows=diaryBackupRows(JSON.parse(await file.text()),[...diaryEmoji,...Object.keys(diaryArt)]); }catch(_){}
     if(!rows?.length){ alert('유효한 다이어리 필기 백업 파일을 선택해 주세요.'); return; }
     if(diaryOwner()!==owner) return;
+    // 사진 편집 직후 복원하는 경우 진행 중인 정상 저장은 끝날 때까지 기다린다.
+    const writing=[...unsavedInk.values()].filter(page=>page.key.startsWith(owner+':')&&page.writing);
+    if(writing.length) await Promise.all(writing.map(page=>page.writing));
+    if(diaryOwner()!==owner) return;
     if([...unsavedInk.keys()].some(key=>key.startsWith(owner+':'))){ alert('저장되지 않은 필기가 있습니다. 먼저 저장을 다시 시도해 주세요.'); return; }
     if(!confirm(`${new Set(rows.map(r=>r.key)).size}개 지면의 필기와 스티커를 가져올까요? 이미 있는 항목은 그대로 둡니다.`)) return;
     try{
-      const count=await diaryArchive(owner,rows);
+      const count=await diaryArchive(owner,rows.map(({key,value})=>({key:value.image?photoKey+key:key,value})));
       if(diaryOwner()!==owner) return;
       diaryPage=null;
       if(count) requestInkSync();
@@ -1557,6 +1567,13 @@
     for(const change of changes) page.dirty.set(change.id,change);
     unsavedInk.set(page.key,page);
     const batch=[...page.dirty.values()];
+    const owner=page.key.split(':')[0], period=page.key.slice(owner.length+1);
+    const groups=new Map();
+    for(const item of batch){
+      const key=item.photo?photoKey+period:period;
+      if(!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(item);
+    }
     const failed=()=>{
       toast('필기 저장 실패. 다시 시도해 주세요.');
       if(page===diaryPage) $('.diary')?.classList.add('ink-error');
@@ -1566,12 +1583,12 @@
       if(!page.dirty.size){
         unsavedInk.delete(page.key);
         if(page===diaryPage) $('.diary')?.classList.remove('ink-error');
-        if(page.key.startsWith(diaryOwner()+':')) requestInkSync(page.key.slice(diaryOwner().length+1));
       }
+      if(owner===diaryOwner()) for(const key of groups.keys()) requestInkSync(key);
     };
     try{
-      const result=diaryStorage(page.key,batch);
-      if(result) result.then(saved,failed);
+      const writes=[...groups].map(([key,items])=>diaryStorage(owner+':'+key,items));
+      if(window.indexedDB) page.writing=Promise.all(writes).then(saved,failed);
       else saved(); // localStorage는 반환할 때 이미 저장이 끝났다.
     }catch(err){ failed(); }
   }
@@ -1685,7 +1702,10 @@
         if(scan){
           const pages=await inkPageStamps(owner);
           if(!active()) return;
-          for(const [key,stamp] of pages) if(!stamp && validDiaryKey(key)) work.add(key);
+          // 저장 직후 포커스가 돌아오면 같은 지면이 예약과 전체 검사에 함께 걸린다.
+          // 완료 표시가 남아 있다면 아래에서 서버 버전이 바뀐 경우에만 다시 읽는다.
+          for(const key of work) if(pages.get(key)) work.delete(key);
+          for(const [key,stamp] of pages) if(!stamp && validDiaryKey(inkPeriod(key))) work.add(key);
           for(let start=0;active();start+=200){
             const {data,error}=await client.from('flowdo').select('id,updated_at').like('id',prefix+'%')
               .order('id').range(start,start+199);
@@ -1694,7 +1714,7 @@
             for(const row of data){
               if(!row.id.startsWith(prefix)) continue;
               const key=row.id.slice(prefix.length);
-              if(validDiaryKey(key)&&(!row.updated_at||row.updated_at!==pages.get(key))) work.add(key);
+              if(validDiaryKey(inkPeriod(key))&&(!row.updated_at||row.updated_at!==pages.get(key))) work.add(key);
             }
             if(data.length<200) break;
           }
@@ -1721,8 +1741,8 @@
       const {data,error}=await client.from('flowdo').select('data,updated_at').eq('id',id).maybeSingle();
       if(!active()) return;
       if(error) throw error;
-      const remote=data?readDiaryInk(period,data.data,[...diaryEmoji,...Object.keys(diaryArt)]):[];
-      if(!remote) throw Error('필기 형식 오류');
+      const remote=data?readDiaryInk(inkPeriod(period),data.data,[...diaryEmoji,...Object.keys(diaryArt)]):[];
+      if(!remote || remote.some(item=>!item.deleted && !!item.image!==period.startsWith(photoKey))) throw Error('필기 형식 오류');
       const local=await diaryStorage(key);
       if(!active()) return;
       const {items,changed}=mergeDiaryInk(local,remote);
@@ -1736,20 +1756,279 @@
       }
       if(!items.length) return;
       await cacheSyncedInk(key,items,stamp,active);
-      if(active()&&diaryPage?.key===key) diaryPage.receive?.(items);
+      if(active()&&diaryPage?.key===owner+':'+inkPeriod(period)) diaryPage.receive?.(items);
       return;
     }
     throw Error('필기 동시 저장 충돌');
   }
 
+  // 내보낼 때의 필기와 일정을 한 번만 읽어 파일을 만드는 동안 화면을 바꿔도 지면이 섞이지 않게 한다.
+  let pdfBusy=false;
+  async function exportDiaryPdf(book,period){
+    if(pdfBusy||diaryGesture||!diaryPage?.ready||!book.isConnected) return;
+    const owner=diaryOwner(), mode=diaryMode, ds=diaryDate;
+    const list=selector=>[...book.querySelectorAll(selector+' .diary-goal')].map(row=>({
+      title:row.querySelector('.diary-goal-title').textContent, done:row.classList.contains('finished')
+    }));
+    const dates=mode==='month'?diaryMonthCells(ds):mode==='week'?Array.from({length:7},(_,i)=>addDaysDS(period.key,i)):[ds];
+    const days=dates.map(date=>({date,holiday:holidayName(date),rows:diaryItems(date)}));
+    const snapshot={mode,ds,period,days,goals:list('.diary-goals'),todos:list('.diary-todos'),
+      note:book.querySelector('#diaryNote').value,ink:[...diaryPage.items.values()]};
+    pdfBusy=true;
+    toast('PDF를 만들고 있습니다.');
+    try{
+      const bytes=await drawDiaryPdf(snapshot);
+      if(owner!==diaryOwner()||currentView!=='diary'||$('.diary')?.dataset.period!==period.key) return;
+      const file='TEUM-'+mode+'-'+period.key.replace('day:','')+'.pdf';
+      downloadFile(new Blob([bytes],{type:'application/pdf'}),file);
+      toast('PDF를 만들었습니다.');
+    }catch(err){
+      if(owner===diaryOwner()&&currentView==='diary') toast('PDF 저장에 실패했습니다. 지면을 다시 열고 시도해 주세요.');
+    }finally{
+      pdfBusy=false;
+      if($('#diaryPdf')) $('#diaryPdf').disabled=!diaryPage?.ready;
+    }
+  }
+  // 화면 배율과 기기 너비에 관계없이 고정 지면에 그린다. 넘치는 본문은 다음 장에 이어 쓴다.
+  async function drawDiaryPdf({mode,ds,period,days,goals,todos,note,ink}){
+    if(document.fonts) await Promise.all([450,650].map(w=>document.fonts.load(w+' 18px "Pretendard Variable"')));
+    const W=1448,H=1024, split=mode==='month'?978:724, height=970;
+    const canvas=document.createElement('canvas');
+    canvas.width=W*2; canvas.height=H*2;
+    const ctx=canvas.getContext('2d',{alpha:false});
+    ctx.scale(2,2); ctx.textBaseline='middle';
+    const navy='#132c42', sub='#516776', rule='#c8c0b4', green='#467b65', red='#aa4b3c',blue='#316fa3';
+    const pages=[],extra=[];
+    const font=(size,weight=450)=>{ctx.font=weight+' '+size+'px "Pretendard Variable", sans-serif';};
+    const fill=(x,y,w,h,color)=>{ctx.fillStyle=color; ctx.fillRect(x,y,w,h);};
+    const line=(x,y,w)=>fill(x,y,w,1,rule);
+    function text(value,x,y,size=18,color=navy,weight=450,align='left'){
+      font(size,weight); ctx.fillStyle=color; ctx.textAlign=align;
+      ctx.fillText(value,x,y);
+    }
+    function wrap(value,max,size=18){
+      font(size);
+      const lines=[];
+      for(const part of value.split('\n')){
+        let row='';
+        for(const ch of part){
+          if(row && ctx.measureText(row+ch).width>max){ lines.push(row); row=''; }
+          row+=ch;
+        }
+        lines.push(row);
+      }
+      return lines;
+    }
+    function fit(value,x,y,width,size,color,done,section){
+      font(size);
+      let shown=value;
+      if(ctx.measureText(value).width>width || value.includes('\n')){
+        extra.push([section,value]);
+        shown=wrap(value,Math.max(1,width-size),size)[0]+'…';
+      }
+      ctx.save(); ctx.beginPath(); ctx.rect(x,y-size,width,size*2); ctx.clip();
+      text(shown,x,y,size,done?sub:color);
+      if(done) fill(x,y,ctx.measureText(shown).width,1.4,sub);
+      ctx.restore();
+    }
+    async function finish(){
+      text('TEUM',38,H-24,14,sub,650);
+      text(period.name+' 다이어리     /     '+(pages.length+1),W-38,H-24,14,sub,500,'right');
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.95));
+      if(blob?.type!=='image/jpeg') throw Error();
+      pages.push(new Uint8Array(await blob.arrayBuffer()));
+    }
+    const heading=period.year+'   '+period.label;
+    const dayColor=i=>i===0?red:i===6?blue:navy;
+    const rowText=r=>[r.time,r.title].filter(Boolean).join(' ');
+    const dateTitle=date=>date.slice(5).replace('-',' / ');
+    const left=36, right=split-34, top=112, bottom=height-12;
+    fill(0,0,W,H,'#fbf7ef');
+    fill(split,25,1,height-40,rule);
+    text(period.year,split/2,44,16,sub,500,'center');
+    text(period.label,split/2,77,25,navy,650,'center');
+    line(left,top,right-left);
+    if(mode==='month'){
+      const cw=(right-left)/7,ch=(bottom-top-48)/(days.length/7);
+      [...DOW].forEach((name,i)=>text(name,left+(i+.5)*cw,top+24,17,dayColor(i),600,'center'));
+      for(let i=0;i<=7;i++) fill(left+i*cw,top+48,1,bottom-top-48,rule);
+      for(const [i,{date,holiday,rows}] of days.entries()){
+        const x=left+i%7*cw,y=top+48+Math.floor(i/7)*ch;
+        line(x,y,cw);
+        if(date.slice(0,7)!==period.key) continue;
+        text(+date.slice(8),x+12,y+20,18,holiday?red:dayColor(i%7),600);
+        let offset=47;
+        if(holiday){ fit(holiday,x+10,y+offset,cw-18,15,red,false,dateTitle(date)); offset+=22; }
+        for(const row of rows){
+          if(offset>ch-15) extra.push([dateTitle(date),rowText(row)]);
+          else fit(row.title,x+10,y+offset,cw-18,15,navy,row.task&&isDone(row.task),dateTitle(date));
+          offset+=22;
+        }
+      }
+      line(left,bottom,right-left);
+    }else if(mode==='week'){
+      const dh=(bottom-top)/7;
+      for(const [i,{date,holiday,rows}] of days.entries()){
+        const y=top+i*dh, color=holiday?red:dayColor(i);
+        line(left,y+dh,right-left);
+        text(+date.slice(8),left+28,y+dh/2,24,color,620,'center');
+        text(DOW[i],left+63,y+dh/2,17,color,520);
+        const entries=holiday?[{title:holiday,holiday:true},...rows]:rows;
+        entries.forEach((row,j)=>{
+          const pos=y+dh/2+(j-(Math.min(4,entries.length)-1)/2)*27;
+          if(j>=4) extra.push([dateTitle(date),rowText(row)]);
+          else fit(rowText(row),left+118,pos,right-left-125,18,row.holiday?red:navy,row.task&&isDone(row.task),dateTitle(date));
+        });
+      }
+    }else{
+      const {rows,holiday}=days[0], {start,end,blocks}=diaryTimeline(ds,rows);
+      const py=minute=>top+(minute-start)*(bottom-top)/(end-start);
+      if(holiday) text(holiday,left,78,16,red);
+      for(let m=start;m<end;m+=60){
+        text(pad(m/60),left+19,py(m+30),16,sub,500,'center');
+        line(left,py(m+60),right-left);
+      }
+      for(const {row,start:a,end:b,lane,lanes} of blocks){
+        const bw=(right-left-54)/lanes,x=left+54+lane*bw,y=py(a),h=py(b)-y;
+        fill(x+2,y+2,bw-4,h-4,row.event?'#dee5df':'#e0ebf8');
+        fill(x+2,y+2,4,h-4,row.event?'#839c90':'#76a1cf');
+        fit(rowText(row),x+15,y+Math.min(24,h/2),Math.max(1,bw-21),17,navy,row.task&&isDone(row.task),'일정');
+      }
+      const hidden=rows.filter(r=>(r.event||r.task?.block?.date===ds)&&!blocks.some(b=>b.row===r));
+      for(const row of hidden) extra.push(['전체 일정',rowText(row)]);
+    }
+    const rx=split+42,rw=W-rx-38;
+    function tasks(title,items,y,limit){
+      text(title,rx,y,23,navy,660);
+      items.forEach(({title:name,done},i)=>{
+        if(i>=limit){ extra.push([title,(done?'✓ ':'□ ')+name]); return; }
+        const cy=y+44+i*35;
+        ctx.strokeStyle=done?green:sub; ctx.lineWidth=1.5;
+        ctx.strokeRect(rx,cy-8,16,16);
+        if(done){
+          ctx.beginPath(); ctx.moveTo(rx+3,cy); ctx.lineTo(rx+8,cy+5); ctx.lineTo(rx+19,cy-10);
+          ctx.strokeStyle=green; ctx.lineWidth=3;ctx.stroke();
+        }
+        fit(name,rx+30,cy,rw-30,18,navy,done,title);
+      });
+    }
+    tasks(period.goal+' 목표',goals,54,mode==='day'?3:5);
+    if(mode==='day'){ line(rx,227,rw); tasks('할 일',todos,257,4); }
+    const memoY=mode==='day'?464:318;
+    line(rx,memoY-35,rw); text('메모',rx,memoY,23,navy,660);
+    const lines=wrap(note,rw-12), capacity=Math.floor((bottom-memoY-20)/37);
+    for(let i=0;i<capacity;i++){
+      const y=memoY+40+i*37;
+      line(rx,y+17,rw);
+      if(lines[i]) text(lines[i],rx+5,y,18);
+    }
+    for(const row of lines.slice(capacity)) extra.push(['메모',row]);
+    await drawPdfInk(ctx,ink,split,W,height);
+    await finish();
+    let y=H,section='';
+    for(const [label,value] of extra){
+      for(const row of wrap(value,W-266,19)){
+        if(y>H-82){
+          if(y!==H) await finish();
+          fill(0,0,W,H,'#fbf7ef');
+          text(heading,48,60,24,navy,650);
+          text('이어지는 기록',W-48,60,18,sub,550,'right');
+          line(48,94,W-96); y=132; section='';
+        }
+        if(section!==label) text(label,48,y,17,sub,600);
+        section=label;
+        text(row,211,y,19);
+        line(48,y+19,W-96); y+=40;
+      }
+    }
+    if(extra.length) await finish();
+    const bytes=diaryPdfBytes(pages,canvas.width,canvas.height);
+    canvas.width=canvas.height=1;
+    return bytes;
+  }
+  async function drawPdfInk(ctx,items,split,width,height){
+    const art=new Map();
+    for(const item of items.sort((a,b)=>a.at-b.at || a.id.localeCompare(b.id))){
+      const {side,emoji,size}=item;
+      const left=side?split:0,w=side?width-split:split,sx=w/724,sy=height/912;
+      ctx.save();
+      ctx.beginPath();ctx.rect(left,0,w,height);ctx.clip();
+      ctx.translate(left,0);
+      if(!emoji){
+        ctx.scale(sx,sy);
+        ctx.strokeStyle=item.color; ctx.lineWidth=item.width;
+        ctx.lineCap='round'; ctx.lineJoin='round'; ctx.globalAlpha=item.marker ? .45 : 1;
+        ctx.stroke(new Path2D(diaryPath(item.points,item.linear)));
+      }else{
+        ctx.translate(item.x*sx,item.y*sy);
+        ctx.rotate(item.angle*Math.PI/180);
+        const scale=Math.sqrt(sx*sy);
+        ctx.scale(scale,scale);
+        if(item.image || Object.prototype.hasOwnProperty.call(diaryArt,emoji)){
+          const key=item.image||emoji;
+          if(!art.has(key)){
+            let src=item.image;
+            if(!src){
+              const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+              svg.setAttribute('viewBox','0 0 64 64');
+              svg.setAttribute('width',512); svg.setAttribute('height',512);
+              for(const part of document.getElementById(emoji).children) svg.appendChild(part.cloneNode(true));
+              src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(svg));
+            }else if(!diaryPhotoSize(src)) throw Error();
+            art.set(key,await diaryImage(src));
+          }
+          const img=art.get(key), factor=size/Math.max(img.naturalWidth,img.naturalHeight);
+          const iw=img.naturalWidth*factor, ih=img.naturalHeight*factor;
+          ctx.drawImage(img,-iw/2,-ih/2,iw,ih);
+        }else{
+          ctx.font=size+'px "Apple Color Emoji","Segoe UI Emoji",sans-serif';
+          ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle='#132c42';
+          ctx.fillText(emoji,0,0);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function diaryImage(src){
+    return new Promise((resolve,reject)=>{
+      const img=new Image();
+      img.onload=()=>resolve(img); img.onerror=reject;
+      img.src=src;
+    });
+  }
+  // 원본 파일명과 위치 정보는 남기지 않는다. 투명 배경과 원본의 종횡비는 유지한다.
+  async function diaryPhoto(file){
+    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>20*1024*1024) throw Error();
+    const src=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result); reader.onerror=reject;
+      reader.readAsDataURL(file);
+    });
+    const img=await diaryImage(src);
+    const w=img.naturalWidth,h=img.naturalHeight;
+    if(!w||!h) throw Error();
+    const canvas=document.createElement('canvas');
+    for(let size=320;size>=100;size=Math.floor(size*.8)){
+      const scale=Math.min(1,size/Math.max(w,h));
+      canvas.width=Math.max(1,Math.round(w*scale)); canvas.height=Math.max(1,Math.round(h*scale));
+      const ctx=canvas.getContext('2d');
+      ctx.imageSmoothingQuality='high';
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      const png=canvas.toDataURL('image/png');
+      if(diaryPhotoSize(png)) return png;
+    }
+    throw Error();
+  }
+
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
       <p>펜이나 형광펜을 고른 후 양쪽 페이지에 쓰세요. 색상 버튼에서 굵기와 손가락 필기를 설정할 수 있습니다.</p>
-      <p>스티커를 고르고 원하는 곳을 누르세요. 선택 도구로 스티커를 옮기거나 크기와 각도를 바꿀 수 있습니다.</p>
+      <p>스티커나 ‘내 사진 추가’를 고른 뒤 원하는 곳을 누르세요. 선택 도구로 다시 누르면 크기와 각도를 조절할 수 있습니다. 화살표는 15°씩 회전하고 각도 숫자를 누르면 0°로 돌아갑니다.</p>
       <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 두 모드 모두 손가락으로 지울 수 있습니다.</p>
       <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>두 손가락을 벌려 확대하고 두 손가락을 함께 움직여 지면을 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
-      <p>다른 기기에서도 필기와 스티커를 보려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
+      <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
   }
   function mountDiaryInk(book,periodKey,scrollExtent){
     const key=diaryOwner()+':'+periodKey;
@@ -1796,15 +2075,23 @@
       const art=sticker && Object.prototype.hasOwnProperty.call(diaryArt,item.emoji);
       let node=nodes.get(item.id);
       if(!node){
-        node=document.createElementNS(svgNS,art?'use':sticker?'text':'path');
+        node=document.createElementNS(svgNS,item.image?'image':art?'use':sticker?'text':'path');
         node.dataset.id=item.id;
         nodes.set(item.id,node);
       }
       if(sticker){
-        if(art){
-          node.setAttribute('href','#'+item.emoji);
-          for(const attr of ['x','y']) node.setAttribute(attr,-item.size/2);
-          for(const attr of ['width','height']) node.setAttribute(attr,item.size);
+        if(art||item.image){
+          if(art) node.setAttribute('href','#'+item.emoji);
+          else if(!node.hasAttribute('href')){
+            const dimensions=diaryPhotoSize(item.image);
+            if(!dimensions) return;
+            node.dataset.aspect=dimensions[0]/dimensions[1];
+            node.setAttribute('href',item.image);
+          }
+          const aspect=+node.dataset.aspect||1;
+          const w=item.size*Math.min(1,aspect),h=item.size*Math.min(1,1/aspect);
+          node.setAttribute('x',-w/2); node.setAttribute('y',-h/2);
+          node.setAttribute('width',w); node.setAttribute('height',h);
         }else{
           node.textContent=item.emoji;
           node.setAttribute('font-size',item.size);
@@ -1841,7 +2128,10 @@
     }
     // 잘린 획은 원본과 조각을 함께 되돌린다. 일부가 다른 기기에서 바뀌면 그 작업 단위로 취소 기록을 버린다.
     page.receive=items=>{
-      if(!page.ready || diaryGesture){ page.incoming=items; return; }
+      if(!page.ready || diaryGesture){
+        page.incoming=page.incoming?mergeDiaryInk(page.incoming,items).items:items;
+        return;
+      }
       const changed=new Set();
       for(const item of items){
         const old=page.items.get(item.id)||page.gone.get(item.id);
@@ -1877,7 +2167,7 @@
           nodes.get(step.id)?.remove();
           nodes.delete(step.id);
         }
-        changes.push({id:step.id,value:value||page.gone.get(step.id)});
+        changes.push({id:step.id,value:value||page.gone.get(step.id),photo:Boolean((source||previous)?.image)});
       }
       saveDiaryInk(page,changes);
       // 지운 획을 되살릴 때만 그리기 순서를 복원한다. 평소에는 수정한 획만 갱신한다.
@@ -1918,17 +2208,50 @@
     }
     function showSticker(id){
       selected=id; nodes.get(id)?.classList.add('chosen');
-      const popup=diaryPopup(`<button aria-label="작게">−</button><button aria-label="크게">＋</button>
-        <button aria-label="회전">↻</button><button aria-label="스티커 삭제">${svgIco('trash')}</button>`,'diary-sticker-edit');
-      popup.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{
+      const popup=diaryPopup(`<div class="diary-sticker-actions">
+        <button aria-label="작게" data-size="-10">−</button><button aria-label="크게" data-size="10">＋</button>
+        <button aria-label="반시계 방향 회전" title="왼쪽으로 15°" data-turn="-15">↺</button>
+        <button aria-label="회전" title="오른쪽으로 15°" data-turn="15">↻</button>
+        <button aria-label="스티커 삭제" data-remove>${svgIco('trash')}</button></div>
+        <label>회전<input type="range" min="-180" max="180" step="1" aria-label="회전 각도"></label>
+        <button class="diary-angle" aria-label="회전 초기화" title="0°로 되돌리기"></button>`,'diary-sticker-edit');
+      const slider=popup.querySelector('input'), readout=popup.querySelector('.diary-angle');
+      function update(item){
+        slider.value=item.angle>180?item.angle-360:item.angle;
+        readout.textContent=slider.value+'°';
+        popup.querySelector('[data-size="-10"]').disabled=item.size<=28;
+        popup.querySelector('[data-size="10"]').disabled=item.size>=(item.image?240:150);
+      }
+      function edit(changes){
         const before=page.items.get(id);
-        if(!before) return;
-        const after={...before};
-        if(i<2) after.size=Math.min(150,Math.max(28,after.size+(i?10:-10)));
-        if(i===2) after.angle=(after.angle+15)%360;
-        commit([{id,before,after:i===3?null:after}]);
-        if(i===3){ popup.remove(); selected=''; }
+        if(!before || !current() || !popup.isConnected) return;
+        const after=changes?{...before,...changes}:null;
+        if(!after||before.angle!==after.angle||before.size!==after.size) commit([{id,before,after}]);
+        if(after) update(after);
+        else{ popup.remove(); selected=''; }
+      }
+      popup.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+        const item=page.items.get(id);
+        if(!item) return;
+        if(b.hasAttribute('data-remove')) edit(null);
+        else if(b.dataset.size) edit({size:Math.min(item.image?240:150,Math.max(28,item.size+Number(b.dataset.size)))});
+        else edit({angle:b.dataset.turn?(item.angle+Number(b.dataset.turn)+360)%360:0});
       });
+      // 드래그 중에는 화면만 갱신하고 손을 떼면 실행 취소 한 건으로 기록한다.
+      slider.oninput=()=>{
+        const item=page.items.get(id);
+        if(!item||!current()||!popup.isConnected) return;
+        readout.textContent=slider.value+'°';
+        positionSticker(nodes.get(id),{...item,angle:+slider.value});
+      };
+      slider.onchange=()=>edit({angle:(+slider.value+360)%360});
+      slider.onpointercancel=()=>{
+        const item=page.items.get(id);
+        if(item){ update(item); paint(item); }
+      };
+      update(page.items.get(id));
+      const box=nodes.get(id).getBoundingClientRect(), panel=popup.getBoundingClientRect();
+      if(box.bottom>panel.top-12 && box.right>panel.left && box.left<panel.right) popup.classList.add('above');
     }
     book.addEventListener('click',e=>{
       if(selected && !e.target.closest('.diary-sticker-edit,.diary-ink')){
@@ -1957,15 +2280,34 @@
         const groups=Object.entries(diaryEmojiGroups);
         const tabs=groups.map(([name],i)=>`<button data-group="${i}" aria-pressed="${i===0}">${name}</button>`).join('');
         const emoji=groups.map(([,items],i)=>`<div class="diary-stickers"${i?' hidden':''}>${items.map(s=>`<button>${s}</button>`).join('')}</div>`).join('');
-        const popup=diaryPopup(`<small>스티커</small><div class="diary-art">${art}</div>
+        const popup=diaryPopup(`<div class="diary-sticker-head"><small>스티커</small>
+          <button class="diary-photo">${svgIco('plus')} 내 사진 추가</button>
+          <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
+          <small class="diary-photo-note">${inkEnabled()?'붙인 사진의 축소본도 계정에 동기화됩니다.':'사진은 축소해 이 브라우저에 저장합니다.'}</small><div class="diary-art">${art}</div>
           <small>이모티콘</small><div class="diary-emoji-tabs">${tabs}</div>${emoji}`,'diary-decor');
+        const photo=popup.querySelector('.diary-photo'), file=popup.querySelector('input');
+        photo.onclick=()=>file.click();
+        file.onchange=async()=>{
+          const picked=file.files[0]; if(!picked) return;
+          photo.disabled=true; photo.textContent='준비 중…';
+          try{
+            const image=await diaryPhoto(picked);
+            if(!current()||!popup.isConnected) return;
+            setTool('sticker'); pendingSticker={emoji:'photo',image};
+            popup.remove(); toast('사진을 붙일 곳을 누르세요.');
+          }catch(err){
+            if(!current()||!popup.isConnected) return;
+            file.value=''; photo.disabled=false; photo.textContent='내 사진 추가';
+            toast('20MB 이하의 PNG, JPG, WebP 사진을 선택하세요.');
+          }
+        };
         const choices=popup.querySelectorAll('[data-group]');
         choices.forEach((btn,i)=>btn.onclick=()=>{
           choices.forEach(b=>b.setAttribute('aria-pressed',String(btn===b)));
           popup.querySelectorAll('.diary-stickers').forEach((list,n)=>list.hidden=n!==i);
         });
         popup.querySelectorAll('.diary-art button,.diary-stickers button').forEach(btn=>btn.onclick=()=>{
-          setTool('sticker'); pendingSticker=btn.dataset.art||btn.textContent; popup.remove();
+          setTool('sticker'); pendingSticker={emoji:btn.dataset.art||btn.textContent}; popup.remove();
           toast('붙일 곳을 누르세요.');
         });
       }else if((t==='pen'||t==='marker')&&t===diaryPen.tool) showPalette();
@@ -1990,7 +2332,7 @@
       const g=diaryGesture={id,side,tool,pointer:e.pointerId,kind:e.pointerType,rect,start:point};
       if(tool==='eraser') startErase(g,e);
       else if(tool==='select'){ g.before=before; g.item={...before}; }
-      else if(tool==='sticker') g.item={id,side,x,y,emoji:pendingSticker,size:59,angle:0,at:Date.now()};
+      else if(tool==='sticker') g.item={id,side,x,y,...pendingSticker,size:pendingSticker.image?128:59,angle:0,at:Date.now()};
       else g.item={id,side,points:[point],width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at:Date.now()};
       if(g.item) paint(g.item);
     }
@@ -2046,7 +2388,12 @@
           const cx=from[0]+dx*j/steps, cy=from[1]+dy*j/steps;
           if(v && (cx<v.left||cx>v.right||cy<v.top||cy>v.bottom)) continue;
           if(cx<left-r||cx>right+r||cy<top-r||cy>bottom+r) continue;
-          if(item.emoji){ target.parts=[]; hit=true; break; }
+          if(item.emoji){
+            const scale=Math.sqrt(sx*sy), aspect=+node.dataset.aspect||1;
+            if(!touchesDiarySticker(cx-rect.left-item.x*sx,cy-rect.top-item.y*sy,
+              item.size*scale*Math.min(1,aspect),item.size*scale*Math.min(1,1/aspect),item.angle,r)) continue;
+            target.parts=[]; hit=true; break;
+          }
           const pieces=target.parts || [target.line ||= diaryStrokeLine(item,sx,sy)];
           const next=[];
           for(const points of pieces){
@@ -2132,6 +2479,7 @@
       if(!current()) return;
       for(const item of items) (item.deleted?page.gone:page.items).set(item.id,item);
       page.ready=true;
+      if(q('#diaryPdf')) q('#diaryPdf').disabled=pdfBusy;
       receivePending();
       refresh();
     }
@@ -2141,9 +2489,9 @@
       status.textContent='필기 다시 불러오기';
     }
     try{
-      const result=diaryStorage(key);
-      if(Array.isArray(result)) loaded(result);
-      else result.then(loaded,failed);
+      const rows=[diaryStorage(key),diaryStorage(diaryOwner()+':'+photoKey+periodKey)];
+      if(window.indexedDB) Promise.all(rows).then(parts=>loaded(parts.flat()),failed);
+      else loaded(rows.flat());
     }catch(err){failed();}
   }
 
@@ -3956,7 +4304,7 @@
       <input type="file" id="impFile" accept="application/json" style="display:none">
       <strong>다이어리 필기와 스티커</strong>
       <label class="ink-sync-option"><input type="checkbox" id="inkSync" ${authUser?'':'disabled'}> 이 기기에서 필기와 스티커 자동 동기화</label>
-      <div class="note">켜면 이 브라우저의 기존 필기도 계정에 저장됩니다. 같은 계정으로 사용할 기기마다 켜세요. 꺼도 이미 저장된 서버 사본은 유지됩니다.</div>
+      <div class="note">켜면 이 브라우저의 기존 필기와 사진 스티커 축소본도 계정에 저장됩니다. 같은 계정으로 사용할 기기마다 켜세요. 꺼도 이미 저장된 서버 사본은 유지됩니다.</div>
       <div class="row"><span class="note" id="inkSyncStatus" role="status"></span><button class="btn" id="inkRetry" hidden>지금 동기화</button></div>
       <div class="note">필기와 스티커는 일반 JSON 백업과 자동 스냅샷에서 제외됩니다. 별도 파일로 내보낼 수 있습니다.</div>
       <div class="row">
@@ -3987,8 +4335,12 @@
   function exportJson(){ downloadJson('teum',state); }
   function downloadJson(name,data){
     const blob=new Blob([JSON.stringify(data,null,name==='teum'?2:0)],{type:'application/json'});
+    downloadFile(blob,`${name}-${todayStr()}.json`);
+  }
+  function downloadFile(blob,filename){
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
-    a.download=`${name}-${todayStr()}.json`; a.click();
+    a.download=filename;
+    document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   }
   function importJson(e){
