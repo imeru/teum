@@ -2469,6 +2469,46 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+{
+  section('다이어리 배포와 서비스 워커 캐시 갱신');
+  const scope='https://imeru.github.io/teum/', handlers={}, deleted=[];
+  let installed=[], current, claimed=false, activated=false, fail=false, lookup;
+  const worker={
+    registration:{scope},location:new URL(scope+'service-worker.js'),
+    addEventListener(type,fn){handlers[type]=fn;},
+    skipWaiting(){activated=true;},
+    clients:{claim(){claimed=true;}}
+  };
+  const cacheStorage={
+    async open(key){
+      current=key;
+      return {async addAll(requests){if(fail) throw Error('연결 끊김');installed=requests;}};
+    },
+    async keys(){return ['teum-v21',current,'other-app'];},
+    async delete(key){deleted.push(key);},
+    async match(request,options){lookup=options.cacheName;return '캐시 응답';}
+  };
+  const source=fs.readFileSync(path.join(ROOT,'service-worker.js'),'utf8');
+  new Function('self','caches',source)(worker,cacheStorage);
+  const run=type=>new Promise((resolve,reject)=>handlers[type]({waitUntil:promise=>promise.then(resolve,reject)}));
+  fail=true;
+  await run('install').catch(()=>{});
+  ck('파일 다운로드 실패 시 새 버전을 활성화하지 않음',!activated);
+  fail=false;
+  await run('install');
+  ck('이전 버전 HTTP 캐시를 재사용하지 않고 앱 파일 전체 갱신',activated && installed.length>0 && installed.every(r=>r.cache==='reload' && r.url.startsWith(scope)));
+  ck('첫 페이지와 다이어리 스크립트, 폰트를 오프라인으로 설치',['','index.html','logic.js','app.js','styles.css','vendor/PretendardVariable.woff2'].every(p=>installed.some(r=>r.url===scope+p)));
+  await run('activate');
+  ck('현재 캐시와 다른 앱의 캐시는 유지',claimed && deleted.join(',')==='teum-v21');
+  const request=(url,method='GET')=>{
+    let response;
+    handlers.fetch({request:new Request(url,{method}),respondWith:r=>{response=r;}});
+    return response;
+  };
+  ck('현재 배포의 캐시만 조회',await request(scope+'app.js')==='캐시 응답' && lookup===current);
+  ck('다른 앱, 외부 요청, 쓰기 요청은 가로채지 않음',!request(scope+'../other/') && !request('https://example.org/data') && !request(scope,'POST'));
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {
