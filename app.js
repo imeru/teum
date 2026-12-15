@@ -1019,9 +1019,19 @@
   const lastDiaryMode=localStorage.getItem('flowdo.diaryMode');
   let diaryMode=Object.prototype.hasOwnProperty.call(diaryModes,lastDiaryMode)?lastDiaryMode:'week';
   const diaryTools={select:'선택 및 이동',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
-  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false};
-  const diaryArt={'deco-star':'별','deco-cafe':'커피','deco-check':'체크','deco-sun':'해','deco-tape':'테이프','deco-heart':'하트','deco-book':'책','deco-tree':'트리'};
-  const diaryEmoji=['⭐','☕','🌿','📌','✅','❤️','😊','🎯','💡','✈️','📚','🎂','☀️','🎄','🎵','✨'];
+  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false,erase:'stroke'};
+  const diaryArt={'deco-star':'별','deco-cafe':'커피','deco-check':'체크','deco-sun':'해','deco-tape':'테이프','deco-heart':'하트','deco-book':'책','deco-tree':'트리',
+    'deco-flower':'꽃','deco-moon':'초승달','deco-cloud':'구름','deco-rainbow':'무지개',
+    'deco-leaf':'잎사귀','deco-mountain':'산','deco-pencil':'연필','deco-calendar':'달력',
+    'deco-clock':'시계','deco-envelope':'편지봉투','deco-pin':'위치 핀','deco-camera':'카메라',
+    'deco-plane':'비행기','deco-gift':'선물','deco-cat':'고양이','deco-music':'음악'};
+  const diaryEmojiGroups={
+    '기본':'⭐ ☕ 🌿 📌 ✅ ❤️ 😊 🎯 💡 ✈️ 📚 🎂 ☀️ 🎄 🎵 ✨ 🏆 💯 📝 📅 🕒 💌 📍 🎁'.split(' '),
+    '기분':'😀 😄 😆 😂 🥰 😍 🤗 😎 🤓 🤔 🫠 😴 😮 😢 😭 😡 😅 🥹 🥳 👍 👏 💪 🙏 💕'.split(' '),
+    '일상':'💻 📖 🖊️ 📎 🔖 ⏰ 📷 🎧 🎨 🎬 🎤 🧘 🏃 🚲 🚗 🚆 🏠 🏫 🏥 🛒 🍎 🍰 🍜 🍵'.split(' '),
+    '자연':'🌸 🌷 🌻 🌼 🌹 🌱 🍀 🌵 🍁 🍂 🌈 ☁️ 🌧️ ❄️ 🌙 🌊 🐶 🐱 🐰 🐻 🐼 🐥 🦋 🐳'.split(' ')
+  };
+  const diaryEmoji=Object.values(diaryEmojiGroups).flat();
   function diaryPopup(html,position=''){
     const popup=el(`<div class="diary-popup ${position}">${html}</div>`);
     $('.diary').appendChild(popup);
@@ -1041,7 +1051,8 @@
     diaryGesture=null;
     const period=diaryPeriod(diaryMode,diaryDate), ws=startOfWeekDS(diaryDate);
     const samePage=$('.diary')?.dataset.period===period.key;
-    const scroll=samePage?$('.diary-scroll').scrollTop:0;
+    const old=samePage?$('.diary-scroll'):null;
+    const scroll=old?{scale:+old.dataset.scale,left:old.scrollLeft,top:old.scrollTop}:null;
     const title=period.name+' 다이어리';
     $('#viewTitle').textContent=title;
     $('#viewSub').textContent='';
@@ -1076,6 +1087,10 @@
       </div></div>
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
         ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
+      </div><div class="diary-zoom" role="group" aria-label="지면 확대와 축소">
+        <button class="diary-zoom-out" aria-label="지면 축소">−</button>
+        <button class="diary-zoom-reset" aria-label="원래 크기로 보기">100%</button>
+        <button class="diary-zoom-in" aria-label="지면 확대">＋</button>
       </div></div>
     </section>`);
     content.replaceChildren(book);
@@ -1098,8 +1113,10 @@
     q('#diaryMore').onclick=()=>{
       const menu=diaryPopup(`<button>${svgIco('menu')} 앱 메뉴</button><button>${svgIco('plus')} 새 할 일</button>
         <button>${svgIco('plan')} ${period.name} 타임박스</button><button>${svgIco('week')} 주간 리뷰</button>
-        <button>${svgIco('guide')} 필기 사용법</button>`,'diary-menu');
-      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},diaryHelp];
+        <button>${svgIco('guide')} 필기 사용법</button><button>${svgIco('settings')} 필기 동기화 설정</button>`,'diary-menu');
+      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},diaryHelp,()=>{
+        setView('settings'); $('#inkSync').scrollIntoView?.({block:'center'}); $('#inkSync').focus();
+      }];
       menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
     };
     book.addEventListener('click',e=>{
@@ -1119,9 +1136,75 @@
       item.text=note.value; item.updatedAt=Math.max(Date.now(),(item.updatedAt||0)+1);
       save(); // 입력 중엔 기존 textarea와 IME 조합을 유지한다.
     };
-    mountDiaryInk(book,period.key);
-    q('.diary-scroll').scrollTop=scroll;
+    const scrollExtent=mountDiaryZoom(book,scroll);
+    mountDiaryInk(book,period.key,scrollExtent);
   }
+  function mountDiaryZoom(book,old){
+    const q=s=>book.querySelector(s), view=q('.diary-scroll'), spread=q('.diary-spread');
+    const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
+    const fingers=new Map();
+    let scale=1, start=null;
+    // 일부 브라우저는 연속 transform 중 첫 배율의 스크롤 범위를 유지한다.
+    function scrollExtent(){
+      view.style.setProperty('--sheet-width',scale*100+'%');
+      view.style.setProperty('--sheet-height',spread.offsetHeight*scale+'px');
+    }
+    // 지면 전체를 같은 비율로 확대한다. 필기 좌표는 확대된 SVG의 실제 크기에서 계산한다.
+    function zoom(value,left,top){
+      scale=Math.min(3,Math.max(1,value));
+      view.dataset.scale=scale;
+      spread.style.transform=scale===1?'':'scale('+scale+')';
+      scrollExtent();
+      minus.disabled=scale===1; plus.disabled=scale===3;
+      reset.textContent=Math.round(scale*100)+'%';
+      view.scrollLeft=left; view.scrollTop=top;
+    }
+    function step(value){
+      if(diaryGesture||start) return;
+      const ratio=Math.min(3,Math.max(1,value))/scale;
+      const x=view.clientWidth/2,y=view.clientHeight/2;
+      zoom(value,(view.scrollLeft+x)*ratio-x,(view.scrollTop+y)*ratio-y);
+    }
+    minus.onclick=()=>step(scale-.25);
+    plus.onclick=()=>step(scale+.25);
+    reset.onclick=()=>step(1);
+    zoom(old?.scale||1,old?.left||0,old?.top||0);
+    function pair(){
+      const [a,b]=fingers.values(), rect=view.getBoundingClientRect();
+      return {x:(a[0]+b[0])/2-rect.left,y:(a[1]+b[1])/2-rect.top,
+        distance:Math.max(1,Math.hypot(a[0]-b[0],a[1]-b[1]))};
+    }
+    view.addEventListener('pointerdown',e=>{
+      if(e.pointerType!=='touch'||(diaryGesture&&diaryGesture.kind!=='touch')) return;
+      fingers.set(e.pointerId,[e.clientX,e.clientY]);
+      if(fingers.size!==2) return;
+      book.classList.add('zooming');
+      book.dispatchEvent(new Event('diarypinch'));
+      const p=pair();
+      start={...p,scale,x:(view.scrollLeft+p.x)/scale,y:(view.scrollTop+p.y)/scale};
+      e.preventDefault();
+    },true);
+    view.addEventListener('pointermove',e=>{
+      if(!fingers.has(e.pointerId)) return;
+      fingers.set(e.pointerId,[e.clientX,e.clientY]);
+      if(!start||fingers.size!==2) return;
+      const p=pair(), next=Math.min(3,Math.max(1,start.scale*p.distance/start.distance));
+      zoom(next,start.x*next-p.x,start.y*next-p.y);
+      e.preventDefault();
+    },true);
+    function end(e){
+      if(!fingers.delete(e.pointerId)) return;
+      if(fingers.size<2) start=null;
+      if(!fingers.size) book.classList.remove('zooming');
+    }
+    for(const type of ['pointerup','pointercancel']) view.addEventListener(type,end,true);
+    // iPad에서 두 손가락을 사용하는 동안 브라우저 전체가 함께 확대되는 것을 막는다.
+    for(const type of ['touchstart','touchmove']) view.addEventListener(type,e=>{
+      if(e.touches.length>1 && e.cancelable) e.preventDefault();
+    },{passive:false});
+    return scrollExtent;
+  }
+
   function diaryItems(ds){
     return diaryAgenda(ds,state.events.filter(ev=>eventOccursOn(ev,ds)),state.tasks,state.top3[ds]||[]);
   }
@@ -1336,7 +1419,13 @@
   let diaryDB, diaryPage=null, diaryResize;
   const unsavedInk=new Map();
   const inkPrefix='flowdo.diary.ink.v1:';
+  const inkStampPrefix='flowdo.diary.stamp.v1:';
+  const inkSyncPrefix='flowdo.diary.sync.v1:';
   function diaryOwner(){ return authUser?.id || lastAuth()?.id || 'local'; }
+  function inkMeta(key){
+    const i=key.indexOf(':');
+    return [key.slice(0,i)+'#sync',key.slice(i+1)];
+  }
   function openDiaryDB(){
     if(!diaryDB) diaryDB=new Promise((resolve,reject)=>{
       const open=indexedDB.open('flowdo.diary.v1',1);
@@ -1359,6 +1448,7 @@
       if(!changes) return rows;
       const map=new Map(rows.map(item=>[item.id,item]));
       for(const {id,value} of changes) value?map.set(id,value):map.delete(id);
+      localStorage.removeItem(inkStampPrefix+key);
       localStorage.setItem(name,JSON.stringify([...map.values()]));
       return;
     }
@@ -1367,6 +1457,8 @@
       const store=tx.objectStore('ink');
       let request;
       if(changes){
+        // 동일 트랜잭션에서 완료 표시를 지워 앱 종료 후에도 전송할 지면을 찾는다.
+        store.delete(inkMeta(key));
         for(const {id,value} of changes){
           if(value) store.put({page:key,id,value});
           else store.delete([key,id]);
@@ -1380,6 +1472,11 @@
   async function diaryArchive(owner,restore){
     const prefix=owner+':';
     let added=0;
+    function restored(value,existing){
+      if(existing&&!existing.deleted) return null;
+      added++;
+      return {...value,updatedAt:Math.max(Date.now(),inkVersion(existing)+1)};
+    }
     if(!window.indexedDB){
       const pages=new Map();
       for(let i=0;i<localStorage.length;i++){
@@ -1388,13 +1485,13 @@
         const key=name.slice((inkPrefix+prefix).length);
         pages.set(key,diaryStorage(prefix+key));
       }
-      if(!restore) return [...pages].flatMap(([key,items])=>items.map(value=>({key,value})));
+      if(!restore) return [...pages].flatMap(([key,items])=>items.filter(item=>!item.deleted).map(value=>({key,value})));
       const pending=new Map();
       for(const {key,value} of restore){
-        if(pages.get(key)?.some(item=>item.id===value.id)) continue;
+        const next=restored(value,pages.get(key)?.find(item=>item.id===value.id));
+        if(!next) continue;
         if(!pending.has(key)) pending.set(key,[]);
-        pending.get(key).push({id:value.id,value});
-        added++;
+        pending.get(key).push({id:value.id,value:next});
       }
       for(const [key,changes] of pending) diaryStorage(prefix+key,changes);
       return added;
@@ -1404,17 +1501,17 @@
       const tx=db.transaction('ink',restore?'readwrite':'readonly');
       const store=tx.objectStore('ink'), index=store.index('page');
       const range=IDBKeyRange.bound(prefix,prefix+'\uffff');
-      const request=restore?index.getAllKeys(range):index.getAll(range);
-      if(restore) request.onsuccess=()=>{
-        const existing=new Set(request.result.map(([page,id])=>page+':'+id));
-        for(const {key,value} of restore){
-          const page=prefix+key,id=value.id;
-          if(existing.has(page+':'+id)) continue;
-          store.add({page,id,value});
-          added++;
-        }
-      };
-      tx.oncomplete=()=>resolve(restore?added:request.result.map(({page,value})=>({key:page.slice(prefix.length),value})));
+      const request=restore?null:index.getAll(range);
+      for(const {key,value} of restore||[]){
+        const page=prefix+key,id=value.id, read=store.get([page,id]);
+        read.onsuccess=()=>{
+          const next=restored(value,read.result?.value);
+          if(!next) return;
+          store.delete(inkMeta(page));
+          store.put({page,id,value:next});
+        };
+      }
+      tx.oncomplete=()=>resolve(restore?added:request.result.filter(row=>!row.value.deleted).map(({page,value})=>({key:page.slice(prefix.length),value})));
       tx.onabort=()=>reject(tx.error);
     });
   }
@@ -1429,11 +1526,12 @@
         if(!page.key.startsWith(owner+':')) continue;
         const key=page.key.slice(owner.length+1);
         for(const {id,value} of page.dirty.values()){
-          if(value) items.set(key+':'+id,{key,value}); else items.delete(key+':'+id);
+          if(value&&!value.deleted) items.set(key+':'+id,{key,value}); else items.delete(key+':'+id);
         }
       }
       if(!items.size){ toast('내보낼 필기와 스티커가 없습니다.'); return; }
-      downloadJson('teum-ink',{format:'teum.diary.ink.v1',rows:[...items.values()]});
+      const rowsOut=[...items.values()].map(({key,value:{updatedAt,...value}})=>({key,value}));
+      downloadJson('teum-ink',{format:'teum.diary.ink.v1',rows:rowsOut});
     }catch(err){ alert('필기를 불러오지 못했습니다. 저장 공간을 확인한 후 다시 시도해 주세요.'); }
   }
   async function importDiaryInk(e){
@@ -1450,6 +1548,7 @@
       const count=await diaryArchive(owner,rows);
       if(diaryOwner()!==owner) return;
       diaryPage=null;
+      if(count) requestInkSync();
       if(currentView==='diary') renderDiary();
       toast(count?`필기와 스티커 ${count}개를 가져왔습니다.`:'이미 저장된 필기와 스티커입니다.');
     }catch(err){ alert('필기 복원 실패. 저장 공간을 확인한 후 다시 시도해 주세요.'); }
@@ -1467,6 +1566,7 @@
       if(!page.dirty.size){
         unsavedInk.delete(page.key);
         if(page===diaryPage) $('.diary')?.classList.remove('ink-error');
+        if(page.key.startsWith(diaryOwner()+':')) requestInkSync(page.key.slice(diaryOwner().length+1));
       }
     };
     try{
@@ -1475,14 +1575,183 @@
       else saved(); // localStorage는 반환할 때 이미 저장이 끝났다.
     }catch(err){ failed(); }
   }
+  // 필기는 지면별로 동기화한다. 목록을 확인할 때는 획 좌표 대신 지면과 버전만 읽는다.
+  async function inkPageStamps(owner){
+    const pages=new Map(), prefix=owner+':';
+    if(!window.indexedDB){
+      for(let i=0;i<localStorage.length;i++){
+        const name=localStorage.key(i);
+        if(name.startsWith(inkPrefix+prefix)){
+          const key=name.slice(inkPrefix.length);
+          pages.set(key.slice(prefix.length),localStorage.getItem(inkStampPrefix+key));
+        }
+      }
+      return pages;
+    }
+    const db=await openDiaryDB();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('ink'), index=tx.objectStore('ink').index('page');
+      const keys=index.openKeyCursor(IDBKeyRange.bound(prefix,prefix+'\uffff'),'nextunique');
+      const stamps=index.getAll(owner+'#sync');
+      keys.onsuccess=()=>{
+        const cursor=keys.result;
+        if(cursor){ pages.set(cursor.key.slice(prefix.length),null); cursor.continue(); }
+      };
+      tx.oncomplete=()=>{
+        for(const row of stamps.result) if(pages.has(row.id)) pages.set(row.id,row.value);
+        resolve(pages);
+      };
+      tx.onabort=()=>reject(tx.error);
+    });
+  }
+  // 응답을 기다리는 동안 추가한 획은 그대로 둔다. 서버와 완전히 일치할 때만 완료로 표시한다.
+  async function cacheSyncedInk(key,remote,stamp,active){
+    function reconcile(rows,put,mark){
+      const local=new Map(rows.map(item=>[item.id,item]));
+      let clean=true;
+      for(const item of remote){
+        const order=compareInk(item,local.get(item.id));
+        if(order>0) put(item);
+        if(order<0) clean=false;
+        local.delete(item.id);
+      }
+      if(clean&&!local.size) mark();
+    }
+    if(!window.indexedDB){
+      const changes=[];
+      let clean=false;
+      reconcile(diaryStorage(key),value=>changes.push({id:value.id,value}),()=>{clean=true;});
+      if(changes.length) diaryStorage(key,changes);
+      if(clean) localStorage.setItem(inkStampPrefix+key,stamp);
+      return;
+    }
+    const db=await openDiaryDB();
+    if(!active()) return;
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('ink','readwrite'), store=tx.objectStore('ink');
+      const read=store.index('page').getAll(key);
+      read.onsuccess=()=>{
+        if(!active()) return;
+        const [page,id]=inkMeta(key);
+        store.delete([page,id]);
+        reconcile(read.result.map(row=>row.value),value=>store.put({page:key,id:value.id,value}),
+          ()=>store.put({page,id,value:stamp}));
+      };
+      tx.oncomplete=()=>resolve();
+      tx.onabort=()=>reject(tx.error);
+    });
+  }
+  function inkEnabled(){
+    return !!authUser && localStorage.getItem(inkSyncPrefix+authUser.id)==='1';
+  }
+  let inkJob=null;
+  function inkStatus(){
+    const enabled=inkEnabled(), job=inkJob;
+    const box=$('#inkSyncStatus'), toggle=$('#inkSync'), retry=$('#inkRetry');
+    if(toggle) toggle.checked=enabled;
+    if(retry) retry.hidden=!enabled;
+    if(!box) return;
+    box.textContent=!enabled?'이 브라우저에만 저장합니다.':
+      authUser._offline||!supa||!navigator.onLine?'오프라인입니다. 연결되면 다시 시도합니다.':
+      job?.error?'일부 필기를 동기화하지 못했습니다. 자동으로 다시 시도합니다.':
+      job?.running?'필기 동기화 중…':job?.timer?'필기 동기화 대기 중':
+      job?.done?'필기 동기화를 마쳤습니다.':'연결을 기다리고 있습니다.';
+  }
+  function resetInkSync(){
+    clearTimeout(inkJob?.timer);
+    inkJob=null;
+    inkStatus();
+  }
+  function requestInkSync(period){
+    if(!inkEnabled()||!supa||authUser._offline||!syncKey()||!navigator.onLine){ inkStatus(); return; }
+    const owner=authUser.id, client=supa, prefix=syncKey()+':ink:';
+    if(inkJob && (inkJob.owner!==owner||inkJob.client!==client)) resetInkSync();
+    const job=inkJob ||= {owner,client,pending:new Set()};
+    if(period) job.pending.add(period); else job.scan=true;
+    if(job.running) return;
+    if(job.timer && period) return;
+    clearTimeout(job.timer);
+    const active=()=>job===inkJob && client===supa && authUser?.id===owner && !authUser._offline &&
+      prefix===syncKey()+':ink:' && inkEnabled() && navigator.onLine;
+    job.timer=setTimeout(async()=>{
+      job.timer=null;
+      if(!active()) return;
+      job.running=true;
+      const work=job.pending, scan=job.scan;
+      job.pending=new Set(); job.scan=false;
+      if(scan) job.error=false;
+      inkStatus();
+      try{
+        if(scan){
+          const pages=await inkPageStamps(owner);
+          if(!active()) return;
+          for(const [key,stamp] of pages) if(!stamp && validDiaryKey(key)) work.add(key);
+          for(let start=0;active();start+=200){
+            const {data,error}=await client.from('flowdo').select('id,updated_at').like('id',prefix+'%')
+              .order('id').range(start,start+199);
+            if(!active()) return;
+            if(error || !Array.isArray(data)){ job.error=true; break; }
+            for(const row of data){
+              if(!row.id.startsWith(prefix)) continue;
+              const key=row.id.slice(prefix.length);
+              if(validDiaryKey(key)&&(!row.updated_at||row.updated_at!==pages.get(key))) work.add(key);
+            }
+            if(data.length<200) break;
+          }
+        }
+        const visible=$('.diary')?.dataset.period;
+        const keys=work.delete(visible)?[visible,...work]:work;
+        for(const key of keys){
+          if(!active()) return;
+          try{ await syncInkPage(client,owner,prefix,key,active); }
+          catch(err){ job.error=true; }
+        }
+      }catch(err){ job.error=true; }
+      finally{
+        job.running=false; job.done=true;
+        if(active() && (job.scan||job.pending.size)) requestInkSync(job.scan?undefined:job.pending.values().next().value);
+        inkStatus();
+      }
+    },period?1000:0);
+    inkStatus();
+  }
+  async function syncInkPage(client,owner,prefix,period,active){
+    const key=owner+':'+period, id=prefix+period;
+    for(let attempt=0;attempt<3;attempt++){
+      const {data,error}=await client.from('flowdo').select('data,updated_at').eq('id',id).maybeSingle();
+      if(!active()) return;
+      if(error) throw error;
+      const remote=data?readDiaryInk(period,data.data,[...diaryEmoji,...Object.keys(diaryArt)]):[];
+      if(!remote) throw Error('필기 형식 오류');
+      const local=await diaryStorage(key);
+      if(!active()) return;
+      const {items,changed}=mergeDiaryInk(local,remote);
+      let stamp=data?.updated_at;
+      if(changed){
+        const result=await writeCloudRow(client,id,{exists:!!data,stamp},{format:'teum.diary.page.v1',items});
+        if(!active()) return;
+        if(result.error) throw result.error;
+        if(!result.data) continue;
+        stamp=result.data.updated_at;
+      }
+      if(!items.length) return;
+      await cacheSyncedInk(key,items,stamp,active);
+      if(active()&&diaryPage?.key===key) diaryPage.receive?.(items);
+      return;
+    }
+    throw Error('필기 동시 저장 충돌');
+  }
+
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
       <p>펜이나 형광펜을 고른 후 양쪽 페이지에 쓰세요. 색상 버튼에서 굵기와 손가락 필기를 설정할 수 있습니다.</p>
-      <p>스티커를 고르고 원하는 곳을 누르세요. 선택 도구로 스티커를 옮기거나 크기와 각도를 바꿀 수 있습니다. 지우개는 획이나 스티커를 지웁니다.</p>
+      <p>스티커를 고르고 원하는 곳을 누르세요. 선택 도구로 스티커를 옮기거나 크기와 각도를 바꿀 수 있습니다.</p>
+      <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 두 모드 모두 손가락으로 지울 수 있습니다.</p>
       <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
-      <p>필기와 스티커는 이 기기의 브라우저에만 저장됩니다. 기기를 옮기려면 설정의 ‘필기 내보내기’와 ‘필기 가져오기’를 이용하세요.</p>`,'diary-menu diary-help');
+      <p>두 손가락을 벌려 확대하고 두 손가락을 함께 움직여 지면을 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
+      <p>다른 기기에서도 필기와 스티커를 보려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
   }
-  function mountDiaryInk(book,periodKey){
+  function mountDiaryInk(book,periodKey,scrollExtent){
     const key=diaryOwner()+':'+periodKey;
     diaryResize?.disconnect();
     const sheets=[...book.querySelectorAll('.diary-sheet')];
@@ -1498,7 +1767,7 @@
     let pendingSticker='', selected='', marker=diaryPen.tool==='marker';
     if(diaryPen.tool==='sticker') diaryPen.tool='select';
     const page=unsavedInk.get(key) || (diaryPage?.key===key && diaryPage.ready ? diaryPage :
-      {key,items:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
+      {key,items:new Map(),gone:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
     diaryPage=page;
     status.onclick=()=>{ if(page.ready) saveDiaryInk(page,[]); else renderDiary(); };
     if(page.dirty.size) saveDiaryInk(page,[]);
@@ -1514,6 +1783,7 @@
     if(window.ResizeObserver){
       diaryResize=new ResizeObserver(()=>{
         if(!current()) return;
+        scrollExtent();
         for(const item of page.items.values()){
           const node=nodes.get(item.id);
           if(item.emoji && node && diaryGesture?.id!==item.id) positionSticker(node,item);
@@ -1543,7 +1813,7 @@
         }
         positionSticker(node,item);
       }else{
-        node.setAttribute('d',diaryPath(item.points));
+        node.setAttribute('d',diaryPath(item.points,item.linear));
         node.setAttribute('fill','none');
         node.setAttribute('stroke',item.color);
         node.setAttribute('stroke-width',item.width);
@@ -1562,25 +1832,52 @@
         b.disabled=!page.ready || ((t==='undo'||t==='redo')&&!page[t].length);
       }
       q('[data-tool=color] i').style.background=marker?diaryPen.marker:diaryPen.pen;
+      q('[data-tool=eraser]').dataset.erase=diaryPen.erase;
     }
     function refresh(){
       nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
-      [...page.items.values()].sort((a,b)=>a.at-b.at).forEach(paint);
+      [...page.items.values()].sort((a,b)=>a.at-b.at || a.id.localeCompare(b.id)).forEach(paint);
       renderTools();
+    }
+    // 잘린 획은 원본과 조각을 함께 되돌린다. 일부가 다른 기기에서 바뀌면 그 작업 단위로 취소 기록을 버린다.
+    page.receive=items=>{
+      if(!page.ready || diaryGesture){ page.incoming=items; return; }
+      const changed=new Set();
+      for(const item of items){
+        const old=page.items.get(item.id)||page.gone.get(item.id);
+        if(compareInk(item,old)<=0) continue;
+        changed.add(item.id);
+        if(item.deleted){ page.gone.set(item.id,item); page.items.delete(item.id); }
+        else{ page.items.set(item.id,item); page.gone.delete(item.id); }
+      }
+      if(!changed.size) return;
+      for(const k of ['undo','redo']) page[k]=page[k].filter(batch=>!batch.some(s=>changed.has(s.id)));
+      if(changed.has(selected)){ selected=''; q('.diary-sticker-edit')?.remove(); }
+      if(current()) refresh();
+    };
+    function receivePending(){
+      if(!page.incoming) return;
+      const items=page.incoming; page.incoming=null;
+      page.receive(items);
     }
     function apply(batch,reverse=false){
       const changes=[];
       for(const step of batch){
-        const value=reverse?step.before:step.after;
+        const source=reverse?step.before:step.after;
+        const previous=page.items.get(step.id)||page.gone.get(step.id);
+        const updatedAt=Math.max(Date.now(),inkVersion(previous)+1);
+        const value=source?{...source,updatedAt}:null;
         if(value){
+          page.gone.delete(step.id);
           page.items.set(step.id,value);
           paint(value);
         }else{
+          if(!key.startsWith('local:')) page.gone.set(step.id,{id:step.id,deleted:true,updatedAt});
           page.items.delete(step.id);
           nodes.get(step.id)?.remove();
           nodes.delete(step.id);
         }
-        changes.push({id:step.id,value});
+        changes.push({id:step.id,value:value||page.gone.get(step.id)});
       }
       saveDiaryInk(page,changes);
       // 지운 획을 되살릴 때만 그리기 순서를 복원한다. 평소에는 수정한 획만 갱신한다.
@@ -1647,12 +1944,27 @@
         page[t==='undo'?'redo':'undo'].push(batch);
         apply(batch,t==='undo');
       }else if(t==='color') showPalette();
+      else if(t==='eraser'){
+        setTool(t);
+        const popup=diaryPopup(`<button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button>`,'diary-palette diary-eraser');
+        popup.querySelectorAll('button').forEach(btn=>{
+          btn.setAttribute('aria-pressed',String(btn.dataset.erase===diaryPen.erase));
+          btn.onclick=()=>{ diaryPen.erase=btn.dataset.erase; renderTools(); popup.remove(); };
+        });
+      }
       else if(t==='sticker'){
         const art=Object.entries(diaryArt).map(([id,name])=>`<button data-art="${id}" aria-label="${name} 스티커"><svg aria-hidden="true"><use href="#${id}"></use></svg></button>`).join('');
-        const emoji=diaryEmoji.map(s=>`<button>${s}</button>`).join('');
+        const groups=Object.entries(diaryEmojiGroups);
+        const tabs=groups.map(([name],i)=>`<button data-group="${i}" aria-pressed="${i===0}">${name}</button>`).join('');
+        const emoji=groups.map(([,items],i)=>`<div class="diary-stickers"${i?' hidden':''}>${items.map(s=>`<button>${s}</button>`).join('')}</div>`).join('');
         const popup=diaryPopup(`<small>스티커</small><div class="diary-art">${art}</div>
-          <small>이모티콘</small><div class="diary-stickers">${emoji}</div>`,'diary-decor');
-        popup.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
+          <small>이모티콘</small><div class="diary-emoji-tabs">${tabs}</div>${emoji}`,'diary-decor');
+        const choices=popup.querySelectorAll('[data-group]');
+        choices.forEach((btn,i)=>btn.onclick=()=>{
+          choices.forEach(b=>b.setAttribute('aria-pressed',String(btn===b)));
+          popup.querySelectorAll('.diary-stickers').forEach((list,n)=>list.hidden=n!==i);
+        });
+        popup.querySelectorAll('.diary-art button,.diary-stickers button').forEach(btn=>btn.onclick=()=>{
           setTool('sticker'); pendingSticker=btn.dataset.art||btn.textContent; popup.remove();
           toast('붙일 곳을 누르세요.');
         });
@@ -1660,9 +1972,10 @@
       else setTool(t);
     });
     function down(e,side){
-      if(!current() || !page.ready || diaryGesture || e.button!==0) return;
-      const tool=diaryPen.tool;
-      if(e.pointerType==='touch' && !diaryPen.finger && !['select','sticker'].includes(tool)) return;
+      const penEraser=e.pointerType==='pen' && e.button===5;
+      if(!current() || !page.ready || diaryGesture || book.classList.contains('zooming') || (e.button!==0&&!penEraser)) return;
+      const tool=penEraser?'eraser':diaryPen.tool;
+      if(e.pointerType==='touch' && !diaryPen.finger && (tool==='pen'||tool==='marker')) return;
       const layer=layers[side], rect=layer.getBoundingClientRect();
       if(!rect.width||!rect.height) return;
       const point=diaryPoint(rect,e.clientX,e.clientY);
@@ -1674,25 +1987,101 @@
       q('.diary-popup')?.remove();
       layer.setPointerCapture?.(e.pointerId);
       const id=tool==='select'?before.id:uid();
-      const g=diaryGesture={id,side,tool,pointer:e.pointerId,rect,removed:new Map(),start:point};
-      if(tool==='eraser') erase(g,e.target);
+      const g=diaryGesture={id,side,tool,pointer:e.pointerId,kind:e.pointerType,rect,start:point};
+      if(tool==='eraser') startErase(g,e);
       else if(tool==='select'){ g.before=before; g.item={...before}; }
       else if(tool==='sticker') g.item={id,side,x,y,emoji:pendingSticker,size:59,angle:0,at:Date.now()};
       else g.item={id,side,points:[point],width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at:Date.now()};
       if(g.item) paint(g.item);
     }
-    function erase(g,node){
-      const id=node?.dataset?.id;
-      if(!id||!page.items.has(id)) return;
-      g.removed.set(id,{id,before:page.items.get(id),after:null});
-      // WebKit에서 터치가 끝나기 전에 대상을 제거하면 pointerup 대신 취소가 들어온다.
-      node.style.opacity='0';
+    const ring=el('<div class="diary-eraser-ring" hidden></div>');
+    book.appendChild(ring);
+    function startErase(g,e){
+      g.partial=diaryPen.erase==='part';
+      g.radius=e.pointerType==='touch'?14:10;
+      g.bounds=book.getBoundingClientRect();
+      const view=q('.diary-scroll').getBoundingClientRect();
+      g.view=view.width && view.height?view:null;
+      g.targets=[];
+      ring.style.width=ring.style.height=g.radius*2+'px';
+      ring.hidden=false;
+      const rects=layers.map(layer=>layer.getBoundingClientRect());
+      for(const item of page.items.values()){
+        if(item.emoji && g.partial) continue;
+        const rect=rects[item.side], node=nodes.get(item.id);
+        if(!node||!rect.width||!rect.height) continue;
+        const sx=rect.width/724,sy=rect.height/912;
+        const radius=g.radius+(item.emoji?0:item.width*Math.sqrt(sx*sy)/2);
+        const box=node.getBoundingClientRect();
+        let {left,top,right,bottom}=box;
+        if(!item.emoji && !box.width && !box.height){
+          left=right=rect.left+item.points[0][0]*sx;
+          top=bottom=rect.top+item.points[0][1]*sy;
+          for(const [x,y] of item.points){
+            left=Math.min(left,rect.left+x*sx); right=Math.max(right,rect.left+x*sx);
+            top=Math.min(top,rect.top+y*sy); bottom=Math.max(bottom,rect.top+y*sy);
+          }
+        }
+        if(g.view && (bottom<view.top||top>view.bottom||right<view.left||left>view.right)) continue;
+        g.targets.push({item,node,rect,sx,sy,radius,left,top,right,bottom});
+      }
+      erase(g,e);
+    }
+    // 한 프레임에 가는 선을 건너뛰더라도 지우개가 지나간 구간 전체를 검사한다.
+    function erase(g,e){
+      const x=e.clientX,y=e.clientY, from=g.last||[x,y], dx=x-from[0],dy=y-from[1];
+      if(g.last && !dx && !dy) return;
+      g.last=[x,y];
+      // 확대 상태에서는 포인터 캡처가 도구 모음 아래의 보이지 않는 지면까지 이어진다.
+      const v=g.view;
+      ring.hidden=!!v && (x<v.left||x>v.right||y<v.top||y>v.bottom);
+      ring.style.left=(x-g.bounds.left)+'px'; ring.style.top=(y-g.bounds.top)+'px';
+      const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/(g.radius*.6)));
+      for(const target of g.targets){
+        const {item,node,rect,sx,sy,radius:r,left,top,right,bottom}=target;
+        if(target.parts?.length===0 || Math.max(x,from[0])<left-r || Math.min(x,from[0])>right+r ||
+          Math.max(y,from[1])<top-r || Math.min(y,from[1])>bottom+r) continue;
+        let hit=false;
+        for(let j=1;j<=steps;j++){
+          const cx=from[0]+dx*j/steps, cy=from[1]+dy*j/steps;
+          if(v && (cx<v.left||cx>v.right||cy<v.top||cy>v.bottom)) continue;
+          if(cx<left-r||cx>right+r||cy<top-r||cy>bottom+r) continue;
+          if(item.emoji){ target.parts=[]; hit=true; break; }
+          const pieces=target.parts || [target.line ||= diaryStrokeLine(item,sx,sy)];
+          const next=[];
+          for(const points of pieces){
+            const cut=cutDiaryLine(points,cx-rect.left,cy-rect.top,sx,sy,r);
+            if(cut){ hit=true; next.push(...cut); }
+            else next.push(points);
+          }
+          if(hit) target.parts=g.partial?next:[];
+          if(target.parts?.length===0) break;
+        }
+        if(!hit) continue;
+        // 손을 떼기 전까지 원본을 보존해 두 손가락 전환이나 취소 시 복구한다.
+        if(!target.parts.length) node.style.opacity='0';
+        else node.setAttribute('d',target.parts.map(p=>diaryPath(p,true)).join(''));
+      }
+    }
+    function finishErase(g){
+      const batch=[];
+      for(const {item,parts} of g.targets){
+        if(!parts) continue;
+        const after=parts.length?{...item,linear:true,points:parts[0]}:null;
+        batch.push({id:item.id,before:item,after});
+        for(const points of parts.slice(1)){
+          const id=uid();
+          batch.push({id,after:{...item,id,linear:true,points}});
+        }
+      }
+      commit(batch);
     }
     function move(e){
       const g=diaryGesture;
       if(!g || g.pointer!==e.pointerId || !current()) return;
       if(g.tool==='eraser'){
-        erase(g,document.elementFromPoint?.(e.clientX,e.clientY));
+        for(const sample of e.getCoalescedEvents?.()||[]) erase(g,sample);
+        erase(g,e);
         return;
       }
       if(g.item.emoji){
@@ -1720,8 +2109,10 @@
       if(!g || g.pointer!==e.pointerId || !current()) return;
       if(e.type==='pointerup') move(e);
       diaryGesture=null;
+      ring.hidden=true;
+      if(page.incoming) queueMicrotask(receivePending);
       if(e.type!=='pointerup'){ refresh(); return; }
-      if(g.tool==='eraser'){ commit([...g.removed.values()]); return; }
+      if(g.tool==='eraser'){ finishErase(g); return; }
       if(!g.before || g.before.x!==g.item.x || g.before.y!==g.item.y || g.before.side!==g.item.side)
         commit([{id:g.id,before:g.before,after:g.item}]);
       if(g.item.emoji){setTool('select'); showSticker(g.id);}
@@ -1732,12 +2123,16 @@
       for(const type of ['pointerup','pointercancel','lostpointercapture']) layer.addEventListener(type,up);
       layer.onclick=e=>e.stopPropagation();
     });
+    book.addEventListener('diarypinch',()=>{
+      if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
+    });
     renderTools();
-    if(page.ready){ refresh(); return; }
+    if(page.ready){ receivePending(); refresh(); return; }
     function loaded(items){
       if(!current()) return;
-      for(const item of items) page.items.set(item.id,item);
+      for(const item of items) (item.deleted?page.gone:page.items).set(item.id,item);
       page.ready=true;
+      receivePending();
       refresh();
     }
     function failed(){
@@ -3157,7 +3552,7 @@
       <div class="guide-card"><h3>다이어리</h3>
         <p class="note">월간과 주간에서 날짜를 누르면 일간 시간표가 열립니다. 요일 옆 ＋나 빈 시간대를 눌러 일정과 할 일을 추가하세요.</p>
         <p class="note">월간과 주간 목표에는 기존 할 일을 연결하거나 새로 입력할 수 있습니다. 일간 목표는 타임박스의 TOP 3와 같습니다. 목표에서 빼도 할 일은 남습니다.</p>
-        <p class="note">펜을 선택하면 양쪽 페이지에 쓸 수 있습니다. 선택 도구로 돌아가면 목표를 체크하거나 스티커를 옮길 수 있습니다. 필기와 스티커는 현재 기기에만 저장됩니다.</p>
+        <p class="note">펜으로 양쪽 페이지에 쓰고 두 손가락으로 확대하거나 이동할 수 있습니다. 선택 도구로 목표를 체크하고 스티커를 옮기세요. 필기와 스티커를 동기화하려면 각 기기의 설정에서 켜세요.</p>
       </div>
       <div class="guide-card">
         <h3>${svgIco('next')} 빠른 추가 문법</h3>
@@ -3307,6 +3702,7 @@
     box.appendChild(settingsDataCard());
     box.appendChild(settingsBackupCard());
     content.appendChild(box);
+    inkStatus();
   }
   function settingsAccountCard(){
     const authBox = (authUser && authUser._offline)
@@ -3559,7 +3955,10 @@
       <div class="note">‘중복 정리’: 제목·내용이 완전히 같은 할 일·메모·프로젝트·일정을 하나만 남기고 정리합니다(동기화로 생긴 중복 제거).</div>
       <input type="file" id="impFile" accept="application/json" style="display:none">
       <strong>다이어리 필기와 스티커</strong>
-      <div class="note">필기와 스티커는 이 브라우저에만 저장되며 일반 JSON 백업과 계정 동기화에서 제외됩니다. 기기를 옮기기 전에 따로 내보내세요.</div>
+      <label class="ink-sync-option"><input type="checkbox" id="inkSync" ${authUser?'':'disabled'}> 이 기기에서 필기와 스티커 자동 동기화</label>
+      <div class="note">켜면 이 브라우저의 기존 필기도 계정에 저장됩니다. 같은 계정으로 사용할 기기마다 켜세요. 꺼도 이미 저장된 서버 사본은 유지됩니다.</div>
+      <div class="row"><span class="note" id="inkSyncStatus" role="status"></span><button class="btn" id="inkRetry" hidden>지금 동기화</button></div>
+      <div class="note">필기와 스티커는 일반 JSON 백업과 자동 스냅샷에서 제외됩니다. 별도 파일로 내보낼 수 있습니다.</div>
       <div class="row">
         <button class="btn" id="expInk">필기 내보내기</button>
         <button class="btn" id="impInk">필기 가져오기</button>
@@ -3569,6 +3968,14 @@
     card.querySelector('#exp').onclick=exportJson;
     card.querySelector('#imp').onclick=()=>card.querySelector('#impFile').click();
     card.querySelector('#impFile').onchange=importJson;
+    card.querySelector('#inkSync').onchange=e=>{
+      if(!authUser) return;
+      try{
+        localStorage.setItem(inkSyncPrefix+authUser.id,e.target.checked?'1':'0');
+      }catch(err){ toast('필기 동기화 설정을 저장하지 못했습니다.'); inkStatus(); return; }
+      resetInkSync(); requestInkSync();
+    };
+    card.querySelector('#inkRetry').onclick=()=>requestInkSync();
     card.querySelector('#expInk').onclick=exportDiaryInk;
     card.querySelector('#impInk').onclick=()=>card.querySelector('#inkFile').click();
     card.querySelector('#inkFile').onchange=importDiaryInk;
@@ -3685,6 +4092,7 @@
     render();
   }
   function acceptSession(session){
+    resetInkSync();
     authUser=session?.user||null;
     if(!authUser) offlineGrace();
     if(authUser){
@@ -3699,7 +4107,7 @@
     }
     authChecked=true; updateAuthGate(); maybeRequireConsent();
     updateSyncBadge(); if(currentView==='settings') renderSettings();
-    if(authUser&&!authUser._offline&&syncKey()){ cloudPull(false); subscribeRealtime(); }
+    if(authUser&&!authUser._offline&&syncKey()){ cloudPull(false); subscribeRealtime(); requestInkSync(); }
     else unsubscribeRealtime();
   }
   let authRevision=0;
@@ -3769,7 +4177,7 @@
     g.classList.toggle('checking', !authChecked);
     g.classList.toggle('show', !authUser);
   }
-  const PRIVACY_VERSION='2026-06-27'; // 동의 버전(방침 개정 시 갱신)
+  const PRIVACY_VERSION='2026-12-15'; // 동의 버전(방침 개정 시 갱신)
   function recordConsent(){ try{ localStorage.setItem('flowdo.privacyConsent', JSON.stringify({v:PRIVACY_VERSION, at:new Date().toISOString()})); }catch(_){} }
   function hasConsent(){ try{ return !!localStorage.getItem('flowdo.privacyConsent'); }catch(_){ return false; } }
   // 이미 로그인됐지만 동의 기록이 없는 사용자(기존 세션)에게 동의를 받음
@@ -3788,6 +4196,7 @@
   }
   async function googleLogout(){
     authRevision++;
+    resetInkSync();
     clearTimeout(syncTimer);
     unsubscribeRealtime();
     try{ localStorage.removeItem('flowdo.lastAuth'); }catch(_){} // 명시적 로그아웃 → 오프라인 그레이스도 해제
@@ -4017,7 +4426,7 @@
   // 다른 기기의 변경을 가져오기 위한 재동기화(pull). 앱이 떠 있어도 최신화.
   // 편집/모달 중에는 보류 — 병합 render가 작업 중 입력을 끊지 않도록.
   function syncBusy(){
-    if(currentView==='diary' && (diaryGesture || $('.diary-popup'))) return true;
+    if(currentView==='diary' && (diaryGesture || $('.diary-popup,.diary.zooming'))) return true;
     if(editingMemoId || document.querySelector('#taskOverlay.show, #eventOverlay.show, #projOverlay.show')) return true;
     // 입력 중엔 동기화 render로 DOM을 갈아엎지 않는다 — 특히 설정의 규칙 키워드(한글 IME 조합) 입력이 날아가는 것 방지.
     const ae=document.activeElement;
@@ -4025,7 +4434,14 @@
     return false;
   }
   if(typeof window!=='undefined') window.syncBusy=syncBusy; // 테스트에서 편집 중 동기화 보류 가드 검증용
-  function maybePull(){ if(supa && authUser && !authUser._offline && syncKey() && !syncBusy()) cloudPull(false); }
+  function maybePull(){
+    requestInkSync();
+    if(supa && authUser && !authUser._offline && syncKey() && !syncBusy()) cloudPull(false);
+  }
+  window.addEventListener('storage',e=>{
+    if(authUser && e.key===inkSyncPrefix+authUser.id){ resetInkSync(); requestInkSync(); }
+  });
+  window.addEventListener('offline',inkStatus);
   // 편집이 끝난 다음 이벤트 루프에서만 보류 중인 동기화를 재개한다.
   function resumePull(){
     if(deferredPullKey) setTimeout(()=>{

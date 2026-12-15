@@ -295,9 +295,10 @@ function diaryPoint(rect,x,y){
   const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*10)/10;
   return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
 }
-function diaryPath(points){
+function diaryPath(points,linear=false){
   let path='M'+points[0];
   if(points.length===1) return path+'l.01 0';
+  if(linear) return 'M'+points.join('L');
   for(let i=1;i<points.length-1;i++){
     const [x,y]=points[i], [nx,ny]=points[i+1];
     path+='Q'+x+' '+y+' '+(x+nx)/2+' '+(y+ny)/2;
@@ -305,7 +306,58 @@ function diaryPath(points){
   return path+'L'+points[points.length-1];
 }
 
-// 필기 파일에서 SVG에 필요한 값만 복원한다. 페이지 키에 계정 정보나 임의 경로를 허용하지 않는다.
+// SVG의 Q 곡선을 화면 오차 0.5px 이내의 선분으로 바꾼다. 잘린 조각은 다시 평활화하지 않는다.
+function diaryStrokeLine(item,sx,sy){
+  const p=item.points;
+  if(item.linear||p.length<3) return p;
+  const line=[p[0]];
+  for(let i=1;i<p.length-1;i++){
+    const [x,y]=p[i], a=line[line.length-1], b=[(x+p[i+1][0])/2,(y+p[i+1][1])/2];
+    const bend=Math.hypot((a[0]-2*x+b[0])*sx,(a[1]-2*y+b[1])*sy);
+    const n=Math.ceil(Math.sqrt(bend/2));
+    for(let j=1;j<n;j++){
+      const t=j/n,u=1-t;
+      line.push([Math.min(724,u*u*a[0]+2*t*u*x+t*t*b[0]),Math.min(912,u*u*a[1]+2*t*u*y+t*t*b[1])]);
+    }
+    line.push(b);
+  }
+  line.push(p[p.length-1]);
+  return line;
+}
+// 선분과 원의 교점을 구한다. 두 샘플이 모두 원 밖에 있어도 가운데만 잘라낼 수 있다.
+// 반환값 null은 변경 없음, 빈 배열은 전부 지워졌다는 뜻이다.
+function cutDiaryLine(points,cx,cy,sx,sy,r){
+  const parts=[], rr=r*r, edge=rr-1e-6*r;
+  let line=[], changed=false;
+  // 같은 경계를 다시 지나도 부동소수점 오차로 점 하나가 남지 않게 한다.
+  const end=()=>{ if(line.length>1) parts.push(line); line=[]; };
+  let a=points[0], x=a[0]*sx-cx, y=a[1]*sy-cy;
+  if(x*x+y*y>=edge) line.push(a); else changed=true;
+  for(let i=1;i<points.length;i++){
+    const b=points[i], dx=(b[0]-a[0])*sx, dy=(b[1]-a[1])*sy;
+    const len=dx*dx+dy*dy, dot=x*dx+y*dy, disc=dot*dot-len*(x*x+y*y-rr);
+    if(len && disc>0){
+      const root=Math.sqrt(disc), lo=(-dot-root)/len, hi=(-dot+root)/len;
+      if(hi>1e-8 && lo<1-1e-8){
+        const at=t=>[0,1].map(k=>Math.round((a[k]+t*(b[k]-a[k]))*1e10)/1e10);
+        if(lo>1e-8) line.push(at(lo));
+        end(); changed=true;
+        if(hi<1-1e-8) line.push(at(hi));
+      }
+    }
+    a=b; x=b[0]*sx-cx; y=b[1]*sy-cy;
+    if(x*x+y*y>=edge) line.push(b); else changed=true;
+  }
+  end();
+  return changed?parts:null;
+}
+
+function validDiaryKey(key){
+  if(typeof key!=='string' || !/^(?:\d{4}-\d{2}|(?:day:)?\d{4}-\d{2}-\d{2})$/.test(key)) return false;
+  const ds=key.length===7?key+'-01':key.slice(-10);
+  return todayStr(parseDS(ds))===ds && (key.length!==10 || startOfWeekDS(ds)===ds);
+}
+// 필기 파일과 서버에서 SVG에 필요한 값만 복원한다. 계정 정보나 임의 경로는 허용하지 않는다.
 function diaryBackupRows(data,stickers){
   if(data?.format!=='teum.diary.ink.v1' || !Array.isArray(data.rows)) return null;
   const rows=[], ids=new Set();
@@ -313,9 +365,7 @@ function diaryBackupRows(data,stickers){
   const point=(x,y)=>range(x,0,724)&&range(y,0,912);
   for(const row of data.rows){
     const key=row?.key, item=row?.value;
-    if(typeof key!=='string' || !/^(?:\d{4}-\d{2}|(?:day:)?\d{4}-\d{2}-\d{2})$/.test(key)) return null;
-    const ds=key.length===7?key+'-01':key.slice(-10);
-    if(todayStr(parseDS(ds))!==ds || (key.length===10 && startOfWeekDS(ds)!==ds)) return null;
+    if(!validDiaryKey(key)) return null;
     if(typeof item?.id!=='string' || !/^[a-z0-9]{1,32}$/.test(item.id) || ids.has(key+':'+item.id)) return null;
     if(![0,1].includes(item.side) || !Number.isSafeInteger(item.at)) return null;
     ids.add(key+':'+item.id);
@@ -327,12 +377,63 @@ function diaryBackupRows(data,stickers){
     }else{
       const {color,width,marker,points}=item;
       if(typeof color!=='string'||!/^#[a-f\d]{6}$/i.test(color)||!range(width,1,32)||typeof marker!=='boolean') return null;
-      if(!Array.isArray(points)||!points.length||!points.every(p=>Array.isArray(p)&&p.length===2&&point(p[0],p[1]))) return null;
-      Object.assign(value,{color,width,marker,points});
+      if(!Array.isArray(points)||!points.length) return null;
+      let clean=points;
+      for(let i=0;i<points.length;i++){
+        const p=points[i];
+        if(!Array.isArray(p)||p.length!==2) return null;
+        if(point(p[0],p[1])) continue;
+        // 곡선 보간으로 지면 경계를 극소량 벗어난 기존 조각만 보정한다.
+        if(!range(p[0],-1e-9,724+1e-9)||!range(p[1],-1e-9,912+1e-9)) return null;
+        if(clean===points) clean=points.slice();
+        clean[i]=[Math.max(0,Math.min(724,p[0])),Math.max(0,Math.min(912,p[1]))];
+      }
+      Object.assign(value,{color,width,marker,points:clean});
+      if(item.linear===true) value.linear=true;
     }
     rows.push({key,value});
   }
   return rows;
+}
+
+// v98의 at은 그린 순서다. 이동, 삭제, 실행 취소는 별도 시각으로 비교한다.
+function inkVersion(item){ return item?.updatedAt ?? item?.at ?? 0; }
+function compareInk(a,b){
+  if(a===b) return 0;
+  if(!a || !b) return a?1:-1;
+  if(inkVersion(a)!==inkVersion(b)) return inkVersion(a)-inkVersion(b);
+  if(!!a.deleted!==!!b.deleted) return a.deleted?1:-1;
+  // 획 좌표는 숫자 배열뿐이다. 객체 키만 정렬해 JSONB의 키 순서를 무시한다.
+  const left=JSON.stringify(a,Object.keys(a).sort()), right=JSON.stringify(b,Object.keys(b).sort());
+  return left===right?0:left>right?1:-1;
+}
+function mergeDiaryInk(local,remote){
+  const items=new Map(remote.map(item=>[item.id,item]));
+  let changed=false;
+  for(const item of local){
+    if(compareInk(item,items.get(item.id))>0){ items.set(item.id,item); changed=true; }
+  }
+  return {items:[...items.values()],changed};
+}
+function readDiaryInk(key,data,stickers){
+  if(!validDiaryKey(key)||data?.format!=='teum.diary.page.v1'||!Array.isArray(data.items)) return null;
+  const rows=[], ids=new Set(), items=[];
+  for(const item of data.items){
+    if(typeof item?.id!=='string'||!/^[a-z0-9]{1,32}$/.test(item.id)||ids.has(item.id)) return null;
+    ids.add(item.id);
+    const {id,updatedAt}=item;
+    if(updatedAt!==undefined && (!Number.isSafeInteger(updatedAt)||updatedAt<0||updatedAt>8640000000000000)) return null;
+    if(item.deleted===true && updatedAt!==undefined) items.push({id,updatedAt,deleted:true});
+    else if(item.deleted===undefined) rows.push({key,value:item});
+    else return null;
+  }
+  const clean=diaryBackupRows({format:'teum.diary.ink.v1',rows},stickers);
+  if(!clean) return null;
+  for(const [i,{value}] of clean.entries()){
+    if(rows[i].value.updatedAt!==undefined) value.updatedAt=rows[i].value.updatedAt;
+    items.push(value);
+  }
+  return items;
 }
 
 // JSONB는 객체의 키 순서를 바꾼다. 항목 병합 순서와 키 순서만 달라진 경우에는 다시 올리지 않는다.

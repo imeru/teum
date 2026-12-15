@@ -2064,6 +2064,99 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+{
+  section('다이어리 지우개와 잘린 획');
+  const { window:w, $, $$, getErr }=boot(baseState(),{lastview:'diary'});
+  const cut=w.cutDiaryLine([[0,0],[100,0]],100,0,2,1,10);
+  ck('샘플 사이의 교점은 화면 배율로 계산',JSON.stringify(cut)==='[[[0,0],[45,0]],[[55,0],[100,0]]]');
+  ck('같은 자리를 다시 지워도 점이 생기지 않음',cut.every(points=>w.cutDiaryLine(points,100,0,2,1,10)===null));
+  const repeatCut=p=>w.cutDiaryLine(p,440.315,1,1.796,1,10.00125);
+  ck('소수 배율에서 같은 곳을 두 번 지워도 양쪽 조각을 보존',repeatCut([[0,1],[270,1]]).every(p=>repeatCut(p)===null));
+  ck('한 점짜리 획과 멀리 떨어진 획 구별',w.cutDiaryLine([[50,20]],50,20,1,1,10).length===0 && !w.cutDiaryLine([[30,20]],50,20,1,1,10));
+  const layer=$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  const pointer=(type,x,y,kind='touch',id=1)=>{
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:kind}});
+    layer.dispatchEvent(e);
+  };
+  const paths=()=>$$('.diary-ink path').map(n=>n.getAttribute('d'));
+  $('[data-tool=pen]').click();
+  pointer('down',100,150,'pen'); pointer('up',500,150,'pen');
+  const original=paths()[0];
+  $('[data-tool=eraser]').click();
+  ck('지우개에 획과 일부 지우기 표시',$$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기');
+  $('.diary-eraser [data-erase=part]').click();
+  pointer('down',300,150); pointer('up',300,150);
+  const split=paths();
+  ck('기본 손가락 필기가 꺼져 있어도 가운데만 지움',split.length===2 && split[0].startsWith('M100,150L28') && split[1].startsWith('M31') && split[1].endsWith('L500,150'));
+  $('[data-tool=undo]').click();
+  ck('일부 지우기 취소 한 번에 원본 복구',paths().length===1 && paths()[0]===original);
+  $('[data-tool=redo]').click();
+  ck('다시 실행 시 두 조각만 유지',JSON.stringify(paths())===JSON.stringify(split));
+  $('button[data-tool=eraser]').click(); $('.diary-eraser [data-erase=stroke]').click();
+  pointer('down',150,154); pointer('cancel',150,154);
+  ck('지우는 중 포인터 취소 시 획 유지',paths().length===2 && !$('.diary-ink path').style.opacity);
+  pointer('down',150,100);pointer('up',150,220);
+  ck('한 번에 선을 건너뛰는 빠른 지우기는 닿은 조각만 삭제',paths().length===1 && paths()[0]===split[1]);
+  pointer('down',380,154,'pen');pointer('up',380,154,'pen');
+  ck('펜촉이 얇은 선에서 4px 떨어져도 지움',paths().length===0);
+  $('[data-tool=undo]').click();
+  $('.diary-scroll').getBoundingClientRect=()=>new w.DOMRect(0,0,724,130);
+  pointer('down',390,70);pointer('up',390,190);
+  ck('확대한 지면 밖 도구 모음으로 드래그해도 가려진 획은 유지',paths().length===1);
+  const edge=w.diaryStrokeLine({points:[[724,0],[724,700],[724,710]]},2,2);
+  ck('경계에서 일부 지우기 후에도 모든 보간 좌표가 지면 안에 있음',edge.length>3&&edge.every(([x,y])=>x<=724&&y<=912));
+  ck('두 지우개 런타임 오류 없음',!getErr());
+  w.close();
+}
+
+{
+  section('다이어리 확대와 두 손가락 제스처');
+  const { window:w, $, $$, getErr } = boot(baseState(), { lastview:'diary' });
+  const zoom = () => $('.diary-zoom-reset')?.textContent;
+  const step = dir => $('.diary-zoom-' + dir)?.click();
+  ck('기본 배율 100%', zoom()==='100%');
+  for (const [dir, start, delta] of [['in',100,25], ['out',300,-25]]) {
+    for (let i=1; i<=9; i++) {
+      step(dir);
+      const expected = start + Math.min(i,8)*delta;
+      ck(`${dir} ${i}회 후 ${expected}%`, zoom()===expected+'%');
+    }
+  }
+  step('in');
+  const book = $('.diary');
+  $('#diaryToday').click();
+  ck('같은 페이지를 다시 그려도 125% 유지', $('.diary')!==book && $('.diary').dataset.period===book.dataset.period && zoom()==='125%');
+  step('reset');
+  ck('배율 버튼으로 100% 복원', zoom()==='100%');
+
+  $('button[data-tool=pen]').click();
+  $('button[data-tool=pen]').click(); // 두 번째 클릭으로 펜 설정 열기
+  const finger = $('.diary-palette input[type=checkbox]');
+  if (!finger.checked) finger.click();
+  ck('손가락 필기 활성화', finger.checked);
+  const layers = $$('.diary-ink');
+  layers.forEach((layer,i) => { layer.getBoundingClientRect = () => new w.DOMRect(10+724*i,20,724,912); });
+  const touch = (id,type,x) => {
+    const e = new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,buttons:type==='up'?0:1,clientX:x,clientY:220});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:'touch'},isPrimary:{value:id===1}});
+    layers[id-1].dispatchEvent(e);
+  };
+  touch(1,'down',634); touch(2,'down',834);
+  touch(1,'move',534); touch(2,'move',934);
+  touch(2,'up',934); touch(1,'up',534);
+  ck('좌우 필기 영역에서 손가락 간격을 두 배로 벌리면 200%', zoom()==='200%');
+  const inkKeys = Object.keys(w.localStorage).filter(k=>k.startsWith('flowdo.diary.ink.v1:'));
+  ck('핀치 후 획이나 실행 취소 기록 없음', !$('.diary-ink path') && $('[data-tool=undo]').disabled && inkKeys.every(k=>JSON.parse(w.localStorage.getItem(k)).length===0));
+  ck('핀치 종료 후 동기화 잠금 해제', !w.syncBusy());
+  step('in');
+  $('#diaryNext').click();
+  ck('다음 페이지는 100%로 시작', $('.diary').dataset.period!==book.dataset.period && zoom()==='100%');
+  ck('다이어리 확대 중 런타임 오류 없음', !getErr());
+  w.close();
+}
+
 // ───────────────────────── 주간 다이어리 필기 회귀 ─────────────────────────
 {
   section('주간 다이어리 필기');
@@ -2122,7 +2215,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('스티커 선택 팝업에서 크기 조절',+sticker.getAttribute('font-size')===size0+10);
   w.document.querySelector('[data-tool=select]').click();
   w.document.querySelector('button[data-tool=sticker]').click();
-  ck('종이 스티커 8종과 이모티콘 16종 표시', w.document.querySelectorAll('.diary-art button').length===8 && w.document.querySelectorAll('.diary-stickers button').length===16);
+  const art=[...w.document.querySelectorAll('.diary-art button')], emojis=[...w.document.querySelectorAll('.diary-stickers button')];
+  ck('종이 스티커 24종의 도안과 이모티콘 96종을 중복 없이 제공', new Set(art.map(b=>b.dataset.art)).size===24 &&
+    art.every(b=>w.document.getElementById(b.dataset.art)) && new Set(emojis.map(b=>b.textContent)).size===96);
+  w.document.querySelector('.diary-emoji-tabs button[data-group="3"]').click();
+  ck('자연 분류를 누르면 해당 이모티콘 24종만 표시',w.document.querySelectorAll('.diary-stickers:not([hidden]) button').length===24 && w.document.querySelector('.diary-stickers:not([hidden])').textContent.includes('🐳'));
   w.document.querySelector('button[data-art=deco-cafe]').click();
   ptr(layers[0],'pointerdown',150,150,'pen',28); ptr(layers[0],'pointerup',150,150,'pen',28);
   ck('커피 스티커를 로컬 벡터로 삽입', layers[0].querySelector('use')?.getAttribute('href')==='#deco-cafe' && ink().some(item=>item.emoji==='deco-cafe'));
@@ -2304,6 +2401,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('월간 필기, 일간 스티커 백업 허용', parse(pen)?.length===1 && parse(sticker,'day:2024-02-29')?.length===1);
   ck('잘못된 날짜와 계정이 포함된 키 거부', !parse(pen,'2025-02-29') && !parse(pen,owner+':'+key));
   ck('허용하지 않는 좌표와 링크형 색상 거부', !parse({...pen,points:[[725,2]]}) && !parse({...pen,color:'url(#link)'}));
+  const boundary={...pen,linear:true,points:[[724.0000000000001,912.0000000000001]]};
+  ck('기존 분할 획에서 경계의 미세 오차만 보정하고 원본은 유지', JSON.stringify(parse(boundary)?.[0].value.points)==='[[724,912]]' && boundary.points[0][0]>724);
   ck('임의 문자열과 비정상 크기의 스티커 거부', !parse({...sticker,emoji:'<svg>'}) && !parse({...sticker,size:500}));
   ck('같은 ID를 여러 번 지정한 백업 거부', !w.diaryBackupRows(pack([{key,value:pen},{key,value:pen}]),['⭐']));
   ck('허용 목록 밖의 속성은 복원하지 않음', parse({...pen,html:'<a>'})[0].value.html===undefined);
@@ -2325,6 +2424,125 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('중복 백업을 복원해도 원본 획과 스티커 각각 하나 유지', saved.length===2 && saved[0].width===2.5 && saved[1].emoji==='⭐');
   ck('백업 런타임 오류 없음', !getErr());
   w.close();
+}
+
+{
+  section('필기 동기화와 삭제 전파');
+  const owner='ink-a', key='2026-12', id='u_'+owner+':ink:'+key, local='flowdo.diary.ink.v1:'+owner+':'+key;
+  const pen={id:'pen1',side:0,at:100,width:2.5,marker:false,color:'#173864',points:[[100,100],[500,100]]};
+  const sticker={id:'cat',side:1,at:101,emoji:'deco-cat',x:50,y:22,size:60,angle:90};
+  const pack=items=>({format:'teum.diary.page.v1',items});
+  let row=null, fail=false, beforeRead=null, conflict=false, conflicts=0, writes=0, lists=0;
+  const ids=[];
+  function device(){
+    let session;
+    const supabase={createClient:()=>({
+      auth:{getSession:async()=>({data:{session:{user:{id:owner}}}}),onAuthStateChange:fn=>{session=fn;}},
+      channel:()=>({on(){return this;},subscribe(){return this;}}),removeChannel(){},
+      from(){
+        let op='read', payload, filters={};
+        return {
+          select(){return this;},order(){return this;},
+          like(_,pattern){filters.pattern=pattern;return this;},
+          async range(a,b){
+            lists++;
+            return {data:row && id.startsWith(filters.pattern.slice(0,-1))?[{id,updated_at:row.updated_at}].slice(a,b+1):[]};
+          },
+          eq(k,v){filters[k]=v;return this;},
+          upsert(v,opts){op='create';payload=v;filters.id=v.id;filters.ignore=opts.ignoreDuplicates;return this;},
+          update(v){op='update';payload=v;return this;},
+          async maybeSingle(){
+            if(!filters.id.includes(':ink:')) return {data:{data:baseState(),updated_at:'2026-01-01T00:00:00.000Z'}};
+            ids.push(filters.id);
+            if(op==='read'){
+              if(beforeRead){ const wait=beforeRead; beforeRead=null; await wait(); }
+              return {data:structuredClone(row)};
+            }
+            if(fail) return {error:new Error('전송 차단')};
+            if(conflict){
+              conflict=false;
+              row={data:pack([...row.data.items,{...sticker,id:'newcat'}]),updated_at:'2027-01-01T00:00:00.000Z'};
+            }
+            if(op==='create'?row&&filters.ignore:filters.updated_at!==row?.updated_at){conflicts++;return {data:null};}
+            row=structuredClone(payload);writes++;
+            return {data:{updated_at:row.updated_at}};
+          }
+        };
+      }
+    })};
+    const d=boot(baseState(),{lastview:'diary',lastAuth:{id:owner},supabase});
+    d.settings=()=>d.$('.nav[data-view=settings]').click();
+    d.sync=async()=>{ d.window.dispatchEvent(new d.window.Event('focus'));await sleep(0); };
+    d.switchTo=async id=>{session('SIGNED_IN',{user:{id}});await sleep(0);};
+    d.read=()=>JSON.parse(d.window.localStorage.getItem(local)||'[]');
+    return d;
+  }
+  const a=device(),b=device(),w=a.window;
+  await sleep(0);
+  const gone={id:pen.id,deleted:true,updatedAt:150};
+  const merge=(x,y)=>w.mergeDiaryInk(x,y).items;
+  ck('동시각 삭제와 편집이 병합 순서에 무관하게 삭제로 수렴', [true,false].every(reverse=>{
+    const pair=[[gone],[{...pen,updatedAt:150}]];
+    return merge(...(reverse?pair.reverse():pair))[0].deleted;
+  }));
+  ck('최신 실행 취소는 삭제보다 우선',!merge([gone],[{...pen,updatedAt:151}])[0].deleted);
+  const parse=items=>w.readDiaryInk(key,pack(items),['deco-cat']);
+  ck('서버의 유효한 분할 획, 삭제, 스티커 복원',parse([{...pen,id:'split',linear:true},gone,sticker]).some(x=>x.linear));
+  ck('알 수 없는 모양, 중복 ID, 비정상 삭제 시각 거부',!parse([{...sticker,emoji:'untrusted'}])&&!parse([gone,pen])&&!parse([{...gone,updatedAt:'bad'}]));
+  a.window.localStorage.setItem(local,JSON.stringify([pen]));
+  a.window.localStorage.setItem('flowdo.diary.ink.v1:other:'+key,JSON.stringify([sticker]));
+  b.window.localStorage.setItem(local,JSON.stringify([sticker]));
+  a.settings(); b.settings();
+  await a.sync();
+  ck('동기화를 켜기 전에는 기존 로컬 필기를 조회하거나 전송하지 않음',!a.$('#inkSync').checked && !lists && !ids.length);
+  a.$('#inkSync').click();await sleep(0);
+  ck('기존 필기를 해당 계정 지면에만 올리고 ISO 시각 사용',row?.data.items.length===1 && row.data.items[0].id===pen.id && Number.isFinite(Date.parse(row.updated_at)) && ids.every(k=>k===id));
+  conflict=true; b.$('#inkSync').click();await sleep(0);
+  ck('공동 편집 충돌 후 다시 읽어 양쪽 항목 유지',conflicts===1&&row?.data.items.length===3&&b.read().length===3);
+  await a.sync();
+  ck('다른 기기에서 추가한 스티커 내려받기',a.read().length===3&&a.read().some(x=>x.id==='newcat'));
+  const n=writes, reads=ids.length;await a.sync();await b.sync();
+  ck('완료된 지면은 좌표를 다시 읽거나 전송하지 않음',n===writes&&reads===ids.length);
+  a.$('.nav[data-view=diary]').click();a.$('[data-mode=month]').click();
+  a.$('.diary-range').click();a.$('.date-picker input').value=key+'-15';
+  a.$('.date-picker input').dispatchEvent(new w.Event('change'));
+  const layer=a.$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  a.$('[data-tool=eraser]').click();a.$('.diary-eraser [data-erase=stroke]').click();
+  for(const type of ['pointerdown','pointerup']){
+    const ev=new w.MouseEvent(type,{bubbles:true,button:0,clientX:200,clientY:100});
+    Object.defineProperties(ev,{pointerId:{value:1},pointerType:{value:'pen'}});
+    layer.dispatchEvent(ev);
+  }
+  fail=true;await a.sync();
+  ck('전송 실패 후에도 로컬 삭제 기록 유지',a.read().some(x=>x.deleted) && !row.data.items.some(x=>x.deleted));
+  fail=false;await a.sync();await b.sync();
+  ck('연결 복구 후 지운 획이 다른 기기에서 되살아나지 않음',b.read().some(x=>x.deleted&&x.id===pen.id)&&!b.read().some(x=>x.points));
+  a.$('[data-tool=undo]').click();await a.sync();await b.sync();
+  ck('삭제 취소 후 다른 기기에 원본 획 다시 표시',b.read().some(x=>x.id===pen.id&&x.points?.length===2));
+  a.$('button[data-tool=eraser]').click();a.$('.diary-eraser [data-erase=part]').click();
+  for(const type of ['pointerdown','pointerup']){
+    const ev=new w.MouseEvent(type,{bubbles:true,button:0,clientX:250,clientY:100});
+    Object.defineProperties(ev,{pointerId:{value:2},pointerType:{value:'pen'}});
+    layer.dispatchEvent(ev);
+  }
+  await a.sync();
+  ck('부분 지우기는 두 조각을 전송하고 취소 한 건으로 보관',row.data.items.filter(x=>x.linear).length===2 && !a.$('[data-tool=undo]').disabled);
+  row.data.items=row.data.items.map(x=>x.id===pen.id?{id:x.id,deleted:true,updatedAt:x.updatedAt+1}:x);
+  row.updated_at='2029-01-01T00:00:00.000Z';
+  await a.sync();
+  a.$('[data-tool=undo]').click();
+  ck('다른 기기가 한 조각을 지운 뒤 이전 분할 취소로 나머지를 지울 수 없음',a.$('[data-tool=undo]').disabled && a.$$('.diary-ink path').length===1 && a.read().filter(x=>x.points).length===1);
+  row.data=pack([...row.data.items,{...sticker,id:'late'}]);row.updated_at='2030-01-01T00:00:00.000Z';
+  let release;
+  beforeRead=()=>new Promise(resolve=>{release=resolve;});
+  await b.sync(); b.$('#inkSync').click(); release(); await sleep(0);
+  ck('꺼진 뒤 도착한 응답 무시',!b.read().some(x=>x.id==='late') && !b.$('#inkSync').checked);
+  beforeRead=()=>new Promise(resolve=>{release=resolve;});
+  await a.sync();await a.switchTo('ink-b');release();await sleep(0);a.settings();
+  ck('계정이 바뀌면 최종 응답을 무시하고 새 계정은 동기화 꺼짐',!a.read().some(x=>x.id==='late')&&!a.$('#inkSync').checked&&ids.every(k=>k===id));
+  ck('필기 전용 동기화 런타임 오류 없음',!a.getErr()&&!b.getErr());
+  a.window.close();b.window.close();
 }
 
 {
