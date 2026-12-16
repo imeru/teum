@@ -1050,7 +1050,8 @@
     '자연':'🌸 🌷 🌻 🌼 🌹 🌱 🍀 🌵 🍁 🍂 🌈 ☁️ 🌧️ ❄️ 🌙 🌊 🐶 🐱 🐰 🐻 🐼 🐥 🦋 🐳'.split(' ')
   };
   const diaryEmoji=Object.values(diaryEmojiGroups).flat();
-  const isWriting=(tool=diaryPen.tool)=>tool==='pen'||tool==='marker'||tool==='eraser';
+  const isInkTool=(tool=diaryPen.tool)=>tool==='pen'||tool==='marker';
+  const isWriting=(tool=diaryPen.tool)=>isInkTool(tool)||tool==='eraser';
   function diaryTextLocked(node){
     const target=node?.nodeType===1?node:node?.parentElement;
     return target?.closest('.diary.writing') && !target.closest('.diary-popup');
@@ -2536,7 +2537,7 @@
       const penEraser=e.pointerType==='pen' && e.button===5;
       if(!current() || !page.ready || book.classList.contains('zooming') || (e.button!==0&&!penEraser)) return;
       const tool=penEraser?'eraser':diaryPen.tool;
-      if(e.pointerType==='touch' && !diaryPen.finger && (tool==='pen'||tool==='marker')) return;
+      if(e.pointerType==='touch' && !diaryPen.finger && isInkTool(tool)) return;
       const layer=layers[side], rect=layer.getBoundingClientRect();
       if(!rect.width||!rect.height) return;
       const prior=diaryGesture;
@@ -2799,16 +2800,30 @@
         }
       };
     }
-    // 포인터가 누락된 짧은 획을 복원한다. 크기나 필압만으로 손 터치를 펜으로 추정하지 않는다.
+    // 한 입력 경로가 먼저 끝나면 다른 쪽의 남은 이동을 다음 획으로 복구하지 않는다.
+    let endedPointer=null, endedStylus=null;
+    // 시작 신호가 빠져도 실제 펜으로 확인된 첫 좌표부터 일반 획과 같은 경로로 그린다.
+    function startInk(e,side,point,stylus=null){
+      penStart();
+      down({clientX:point.clientX,clientY:point.clientY,pressure:point.pressure,
+        pointerType:'pen',pointerId:e.pointerId??null,button:0,target:layers[side],
+        timeStamp:e.timeStamp,preventDefault:()=>e.preventDefault()},side,stylus);
+    }
     function stylusContact(e,side){
-      if(!diaryPen.penOnly || (diaryPen.tool!=='pen'&&diaryPen.tool!=='marker')) return;
+      if(!isInkTool()) return;
       for(const t of Array.from(e.changedTouches)){
         if(t.touchType!=='stylus'||!layers[side].contains(t.target)) continue;
+        // iPad가 연속 필기를 탭이나 손글씨 입력으로 가져가지 않게 한다. 손과 함께 시작할 때는 이동부터 막는다.
+        if(e.cancelable && e.type!=='touchcancel' && (e.type!=='touchstart'||e.touches.length===1)) e.preventDefault();
+        if(!diaryPen.penOnly) return;
+        if(t.identifier===endedStylus){
+          if(e.type==='touchmove') continue;
+          endedStylus=null;
+        }
         const point={clientX:t.clientX,clientY:t.clientY,pressure:t.force};
-        if(e.type==='touchstart'){
+        if(e.type==='touchstart'||(e.type==='touchmove'&&!diaryGesture)){
           if(diaryGesture?.tool==='eraser') continue;
-          penStart();
-          down({...point,pointerType:'pen',pointerId:null,button:0,target:layers[side],timeStamp:e.timeStamp},side,t.identifier);
+          startInk(e,side,point,t.identifier);
           continue;
         }
         const g=diaryGesture;
@@ -2822,6 +2837,7 @@
           }
           else if(g.item.points.length===1) g.touchPoint=point;
         }else if(e.type==='touchend'){
+          if(!g.cancelled) endedPointer=g.pointer;
           if(g.item.points.length===1 && g.touchPoint) sample(g,g.touchPoint);
           sample(g,point);
           finishGesture(g,true);
@@ -2840,11 +2856,17 @@
       return g && !g.cancelled && g.pointer===e.pointerId && (!e.pointerType||g.kind===e.pointerType)
         && (g.started==null||e.timeStamp>=g.started) && current();
     }
-    function move(e){
+    function move(e,side){
+      let samples=e.getCoalescedEvents?.()||[];
+      if(!diaryGesture && side!=null && isInkTool() && e.pointerType==='pen' &&
+         e.pointerId!==endedPointer && e.buttons===1 && e.pressure>0){
+        samples=samples.filter(p=>p.pressure>0 && p.buttons!==0);
+        startInk(e,side,samples[0]||e);
+      }
       const g=diaryGesture;
       if(!matchesPointer(g,e)) return;
       if(g.tool==='eraser'){
-        for(const sample of e.getCoalescedEvents?.()||[]) erase(g,sample);
+        for(const sample of samples) erase(g,sample);
         erase(g,e);
         return;
       }
@@ -2860,13 +2882,14 @@
         }
         paint(g.item);
       }else{
-        for(const ev of e.getCoalescedEvents?.()||[]) sample(g,ev);
+        for(const ev of samples) sample(g,ev);
         sample(g,e);
         g.predicted=predict(g,e);
         if(e.type==='pointermove') scheduleDraft(g);
       }
     }
     function up(e){
+      if(e.pointerType==='pen' && e.pointerId===endedPointer && e.type!=='lostpointercapture') endedPointer=null;
       const g=diaryGesture;
       if(!matchesPointer(g,e)) return;
       if(g.outside && e.type==='lostpointercapture' && (e.buttons&1)) return;
@@ -2876,7 +2899,10 @@
         waitForStylusEnd(g);
         return;
       }
-      if(e.type==='pointerup') move(e);
+      if(e.type==='pointerup'){
+        if(g.draft && !g.touchEnded) endedStylus=g.stylus;
+        move(e);
+      }
       finishGesture(g,e.type==='pointerup');
     }
     function finishGesture(g,done){
@@ -2904,10 +2930,10 @@
     }
     layers.forEach((layer,i)=>{
       layer.addEventListener('pointerdown',e=>down(e,i));
-      layer.addEventListener('pointermove',move);
+      layer.addEventListener('pointermove',e=>move(e,i));
       for(const type of ['pointerup','pointercancel','lostpointercapture']) layer.addEventListener(type,up);
       for(const type of ['touchstart','touchmove','touchend','touchcancel'])
-        layer.addEventListener(type,e=>stylusContact(e,i),{passive:true});
+        layer.addEventListener(type,e=>stylusContact(e,i),{passive:false});
       layer.onclick=e=>e.stopPropagation();
     });
     renderTools();

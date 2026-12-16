@@ -2471,11 +2471,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       for(const [key,value] of Object.entries({pointerType:'pen',pointerId:id,pressure:.4,...opts})) Object.defineProperty(e,key,{value});
       target.dispatchEvent(e);
     };
-    const contact=(type,id,x,touchType='stylus')=>{
+    const contact=(type,id,x,touchType='stylus',withPalm=true)=>{
       const e=new w.Event('touch'+type,{bubbles:true,cancelable:true});
       const t={identifier:id,target:layer,touchType,force:.4,clientX:x,clientY:200};
       const palm={identifier:8,touchType:'direct',target:layer,clientX:510,clientY:300};
-      Object.assign(e,{changedTouches:[t],touches:type==='end'||type==='cancel'?[palm]:[palm,t]});
+      const touches=withPalm?[palm]:[];
+      if(type!=='end'&&type!=='cancel') touches.push(t);
+      Object.assign(e,{changedTouches:[t],touches});
       layer.dispatchEvent(e);
       return e.defaultPrevented;
     };
@@ -2544,10 +2546,47 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     verify('보조 입력 종료도 없으면 잠금을 정리하고 점을 보존',!w.syncBusy() && saved().at(-1).points[0][0]===501);
     event('pointerdown',7,580,{button:5});contact('start',16,580);contact('end',16,582);event('pointerup',7,582);
     verify('펜 뒤쪽 지우개를 스타일러스 보조 입력으로 잘못 그리지 않음',saved().length===recovered+6 && !w.syncBusy());
-    const count=saved().length;
+    const beforeFast=saved().length;
+    const press={button:-1,buttons:1,pressure:.35};
+    event('pointermove',7,600,{...press,buttons:0});
+    event('pointermove',7,600,{...press,pressure:0});
+    event('pointermove',8,510,{...press,pointerType:'touch'});
+    contact('move',8,510,'direct');
+    verify('펜 호버와 손바닥 이동으로 획을 시작하지 않음',!w.syncBusy() && saved().length===beforeFast);
+    pen(7,600);
+    event('pointermove',7,612,{...press,getCoalescedEvents:()=>[
+      {clientX:601,clientY:200,pressure:0,buttons:0},
+      {clientX:608,clientY:200,pressure:.2},{clientX:610,clientY:200,pressure:.3}]});
+    event('pointerup',7,615,{pressure:0});
+    verify('다음 획의 시작 신호가 없어도 첫 필압 표본부터 복구',saved().length===beforeFast+2 &&
+      saved().at(-1).points[0][0]===608 && saved().at(-1).points.at(-1)[0]===615 &&
+      saved().at(-1).pressures[0]===.2 && !w.syncBusy());
+    const moved=contact('move',31,624), ended=contact('end',31,628);
+    verify('손바닥을 댄 채 스타일러스 이동만으로 다음 획 시작',saved().length===beforeFast+3 &&
+      saved().at(-1).points[0][0]===624 && saved().at(-1).points.at(-1)[0]===628 && !w.syncBusy());
+    verify('손바닥 접촉 중 펜 이동과 종료의 브라우저 기본 동작 방지',moved && ended);
     event('pointerup',8,510,{pointerType:'touch'});
+    const tap=contact('start',32,640,'stylus',false);
+    const lift=contact('end',32,640,'stylus',false);
+    verify('펜 단독 탭의 기본 동작을 막고 점 하나만 저장',tap && lift && saved().length===beforeFast+4 &&
+      saved().at(-1).points.length===1 && !w.syncBusy());
+    event('pointerdown',7,650);contact('start',33,650);event('pointerup',7,655);
+    contact('move',33,653);contact('end',33,655);
+    event('pointerdown',7,660);contact('start',34,660);contact('end',34,665);
+    event('pointermove',7,663,press);event('pointerup',7,665);
+    verify('한쪽에서 이미 끝난 획의 늦은 이동은 중복 복구하지 않음',saved().length===beforeFast+6 && !w.syncBusy());
+    $('button[data-tool=marker]').click();
+    event('pointermove',7,670,press);event('pointerup',7,675);
+    verify('같은 번호로 바로 이어 쓴 형광펜 획도 복구',saved().length===beforeFast+7 &&
+      saved().at(-1).marker && saved().at(-1).points[0][0]===670);
+    $('button[data-tool=pen]').click();
+    const count=saved().length;
     for(let i=0;i<50;i++) pen(3,30+i*4);
     verify('연속 50획이 독립적으로 저장됨',saved().length===count+50 && !w.syncBusy() && !getErr());
+    $('button[data-tool=select]').click();
+    event('pointermove',7,660,press);
+    verify('선택 도구에는 펜 이동 복구와 탭 차단 미적용',!contact('start',33,660,'stylus',false) &&
+      !contact('end',33,664,'stylus',false) && !w.syncBusy() && saved().length===count+50);
     w.close();
   }
 }
