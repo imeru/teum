@@ -2091,7 +2091,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   pointer('down',100,150,'pen'); pointer('up',500,150,'pen');
   const original=paths()[0];
   $('[data-tool=eraser]').click();
-  ck('두 지우개 모드와 필기 한 번에 지우기 표시',$$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기/필기 한 번에 지우기');
+  ck('두 지우개 모드와 필기 한 번에 지우기 표시',$('#diaryClearLabel').textContent==='필기 한 번에 지우기' &&
+    $$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기/왼쪽 페이지/오른쪽 페이지/전체');
   $('.diary-eraser [data-erase=part]').click();
   pointer('down',300,150); pointer('up',300,150);
   const split=paths();
@@ -2129,19 +2130,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   $('.diary-range').click(); $('.date-picker input').value=ds;
   $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode=day]').click();
   const tool=t=>$('button[data-tool='+t+']').click(), saved=()=>JSON.parse(w.localStorage.getItem(key));
+  const clear=side=>$('[data-clear-ink="'+side+'"]');
   const paths=()=>$$('.diary-ink path').map(n=>n.outerHTML).join('');
   const before=paths();
   tool('eraser'); $('[data-erase=part]').click(); tool('eraser');
   w.confirm=()=>false;
-  $('[data-clear-ink]').click();
+  clear('all').click();
   ck('취소 시 양쪽 필기와 취소 기록 유지',paths()===before && saved().length===3 && $('[data-tool=undo]').disabled);
   w.confirm=()=>true;
-  $('[data-clear-ink]').click();
+  clear('all').click();
   ck('펜과 형광펜만 지우고 스티커와 메모 유지',!paths() && JSON.stringify(saved())===JSON.stringify([star]) &&
     $('.diary-ink text').textContent===star.emoji && $('#diaryNote').value==='남겨 둘 메모');
   ck('선택한 지우개 모드 유지',!$('.diary-eraser') && $('button[data-tool=eraser]').dataset.erase==='part');
   tool('eraser');
-  ck('스티커만 남았을 때 버튼 비활성화',$('[data-clear-ink]').disabled);
+  ck('스티커만 남았을 때 세 범위 모두 비활성화',$$('[data-clear-ink]:disabled').length===3);
   $('.toast-undo').click();
   ck('알림의 실행 취소 한 번으로 원래 두 획과 순서 복원',paths()===before && $$('.diary-ink path').length===2 &&
     $('.diary-left .diary-ink').lastElementChild.dataset.id===star.id && $('[data-tool=undo]').disabled);
@@ -2149,7 +2151,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('다시 실행 시 필기만 삭제',!paths() && saved().length===1);
   tool('undo');
   ck('도구 모음에서도 한 번에 복원',paths()===before);
-  tool('eraser'); $('[data-clear-ink]').click();
+  for(const [side,name] of ['왼쪽','오른쪽'].entries()){
+    const other=1-side, keep=[pen,marker][other];
+    tool('eraser');
+    let prompt;
+    w.confirm=msg=>{ prompt=msg; return false; };
+    clear(side).click();
+    ck(name+'만 확인하고 취소하면 양쪽 필기 유지',prompt.startsWith(name+' 페이지') && paths()===before);
+    w.confirm=()=>true;
+    clear(side).click();
+    ck(name+'만 지우면 반대쪽 획과 스티커 유지',saved().length===2 && saved().some(item=>item.id===keep.id) &&
+      saved().some(item=>item.id===star.id) && $$('.diary-ink path').length===1 && $('.diary-ink path').dataset.id===keep.id);
+    tool('eraser');
+    ck(name+'에 필기가 없으면 해당 버튼만 비활성화',clear(side).disabled && !clear(other).disabled && !clear('all').disabled);
+    tool('undo');
+    ck(name+' 지우기 한 번에 복원',paths()===before && $('[data-tool=undo]').disabled);
+    tool('redo');
+    ck(name+' 다시 실행도 같은 범위만 삭제',saved().length===2 && $('.diary-ink path').dataset.id===keep.id);
+    tool('undo');
+  }
+  tool('eraser'); clear('all').click();
   $('#diaryNext').click();
   $('.toast-undo').click();
   ck('이전 알림으로 다른 날짜의 필기가 바뀌지 않음',$$('.diary-ink path').length===1 && !$('.toast-undo'));
@@ -3272,7 +3293,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await a.sync();
   ck('부분 지우기는 두 조각을 전송하고 취소 한 건으로 보관',row.data.items.filter(x=>x.linear).length===2 && !a.$('[data-tool=undo]').disabled);
   w.confirm=()=>true;
-  a.$('button[data-tool=eraser]').click();a.$('[data-clear-ink]').click();
+  a.$('button[data-tool=eraser]').click();a.$('[data-clear-ink=all]').click();
   await a.sync();await b.sync();
   ck('다른 기기에도 두 조각의 삭제가 반영되고 스티커 유지',b.read().filter(x=>x.deleted).length===2 &&
     b.read().filter(x=>x.emoji).length===2 && !b.read().some(x=>x.points));
