@@ -2382,6 +2382,169 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('올가미 두 손가락 확대, 축소와 회전');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+  const ds='2026-06-17', key='flowdo.diary.ink.v1:local:day:'+ds;
+  const pen={id:'pen',side:0,at:1,width:2,marker:false,linear:true,color:'#173864',points:[[200,200],[240,200]],pressures:[.4,.7]};
+  const dot={...pen,id:'dot',at:2,width:2,engine:'perfect-freehand',points:[[200,220]],pressures:[.3]};
+  const high={id:'high',side:0,at:3,width:20,marker:true,linear:true,color:'#f8d439',points:[[200,240],[240,240]]};
+  const outside={...pen,id:'out',at:4,points:[[400,600],[440,600]]};
+  const star={id:'star',side:0,at:5,emoji:'⭐',size:38,x:220,y:220,angle:0};
+  const initial=[pen,dot,high,outside,star];
+  // 비대칭 지면(가로 2배)에서 90도 회전과 2배 확대가 화면 비율을 유지하는지 순수 함수로 검증한다.
+  const pair=w.diaryFingerPair;
+  const wideRect=new w.DOMRect(0,0,1448,912);
+  const wideStroke={id:'w',side:0,at:1,width:4,marker:false,linear:true,color:'#173864',points:[[100,300],[150,300]]};
+  const tWide=w.pinchDiaryLasso([wideStroke],wideRect,pair([200,300],[300,300]),pair([200,300],[200,500]));
+  const afterWide=w.diaryTransformedStroke(wideStroke,tWide);
+  ck('비대칭 지면에서도 화면 좌표 기준으로 2배 확대와 90도 회전',
+    JSON.stringify(afterWide.points)==='[[100,300],[100,500]]' && afterWide.width===8);
+  const tall={id:'tall',side:0,at:1,width:24,marker:true,linear:true,color:'#f8d439',points:[[362,31],[362,881]]};
+  const tTall=w.pinchDiaryLasso([tall],new w.DOMRect(0,0,724,912),pair([362,400],[362,500]),pair([362,400],[162,400]));
+  const afterTall=w.diaryTransformedStroke(tall,tTall);
+  ck('긴 세로 획을 옆으로 돌려도 지면 폭 안에 맞추고 굵기 범위와 백업 규격 유지',
+    afterTall.points[0][0]>=0 && afterTall.points[0][0]<=724 && afterTall.points[1][0]>=0 && afterTall.points[1][0]<=724 &&
+    Math.abs(Math.abs(afterTall.points[1][0]-afterTall.points[0][0])-724)<.1 && afterTall.width<=32 &&
+    w.diaryBackupRows({format:'teum.diary.ink.v1',rows:[{key:'day:'+ds,value:afterTall}]},[])?.length===1);
+  const tiny={id:'tiny',side:0,at:1,width:1.5,marker:false,linear:true,color:'#173864',points:[[200,200],[300,200]]};
+  const shrunk=w.diaryTransformedStroke(tiny,w.pinchDiaryLasso([tiny],new w.DOMRect(0,0,724,912),pair([200,200],[300,200]),pair([200,200],[205,200])));
+  ck('최소 축소 한계와 최소 선 굵기(1) 보장',shrunk.points[1][0]-shrunk.points[0][0]===20 && shrunk.width===1);
+  const hitBox={left:200,right:240,top:200,bottom:240}, unitRect=new w.DOMRect(0,0,724,912);
+  ck('두 손가락 선분이 점선 상자를 지나면 선택 영역으로 판별',
+    w.touchesDiaryLasso(hitBox,unitRect,[160,220],[280,220]) &&
+    w.touchesDiaryLasso(hitBox,unitRect,[220,220],[400,220]) &&
+    !w.touchesDiaryLasso(hitBox,unitRect,[480,680],[580,680]));
+
+  w.localStorage.setItem(key,JSON.stringify(initial));
+  let now=1000;
+  w.performance.now=()=>now;
+  $('.diary-range').click(); $('.date-picker input').value=ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode=day]').click();
+  const layers=$$('.diary-ink');
+  layers.forEach((layer,i)=>layer.getBoundingClientRect=()=>new w.DOMRect(i*724,0,724,912));
+  const saved=()=>JSON.parse(w.localStorage.getItem(key));
+  const zoom=()=>$('.diary-zoom-reset').textContent;
+  const ptr=(id,type,x,y,kind='touch',side=0,width=6)=>{
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:kind},width:{value:width},height:{value:6}});
+    layers[side].dispatchEvent(e);
+  };
+  const trace=(pts,side=0,kind='pen')=>pts.forEach(([x,y],i)=>ptr(9,i===0?'down':i===pts.length-1?'up':'move',x,y,kind,side));
+  $('button[data-tool=lasso]').click();
+  trace([[180,180],[260,180],[260,260],[180,260],[180,180]]);
+  // 펜을 뗀 직후(360ms 이내)의 손 접촉은 기존 손바닥 방지 규칙을 유지한다.
+  ptr(1,'down',200,220); ptr(2,'down',240,220); ptr(2,'move',280,220); ptr(1,'up',200,220); ptr(2,'up',280,220);
+  ck('펜 종료 직후의 접촉은 펜 전용 손바닥 방지로 무시',JSON.stringify(saved())===JSON.stringify(initial) && $('.diary.has-lasso'));
+  now+=500;
+  // 펜 전용에서는 한 손가락 터치나 빈 곳 두 손가락으로 선택을 풀거나 지면을 확대하지 않는다.
+  ptr(1,'down',500,500); ptr(1,'up',500,500);
+  ptr(1,'down',500,600); ptr(2,'down',600,600); ptr(2,'move',700,600); ptr(1,'up',500,600); ptr(2,'up',700,600);
+  ck('펜 전용에서 한 손가락 터치와 빈 곳 두 손가락은 선택 유지 및 확대 차단',
+    $('.diary.has-lasso') && zoom()==='100%' && JSON.stringify(saved())===JSON.stringify(initial));
+  // 두 손가락으로 2배 확대하면서 시계 방향 90도 회전 (200,200 고정, 두 번째 손가락 240,200 → 200,280).
+  ptr(1,'down',200,200); ptr(2,'down',240,200); ptr(2,'move',200,280);
+  ck('두 손가락 조절 중 미리보기 변환을 표시하고 저장 전에는 원본 유지',
+    $('[data-id=pen]').getAttribute('transform')?.startsWith('matrix(') &&
+    $('.diary-lasso').getAttribute('transform')?.startsWith('matrix(') &&
+    w.syncBusy() && zoom()==='100%' && JSON.stringify(saved())===JSON.stringify(initial));
+  // 조절 중 손바닥처럼 넓은 접촉이 되면 즉시 취소한다.
+  ptr(2,'move',200,300,'touch',0,48); ptr(1,'up',200,200); ptr(2,'up',200,300);
+  ck('조절 중 접촉 면적이 커지면 원본으로 되돌리고 저장하지 않음',
+    !$('[data-id=pen]').hasAttribute('transform') && !w.syncBusy() && JSON.stringify(saved())===JSON.stringify(initial));
+  // 정상적인 두 손가락 2배 확대 + 90도 회전.
+  ptr(1,'down',200,200); ptr(2,'down',240,200); ptr(2,'move',200,280);
+  ptr(1,'up',200,200); ptr(2,'move',350,450); ptr(2,'up',350,450);
+  const scaled=saved();
+  ck('손을 떼면 회전·확대된 좌표와 굵기를 저장하고 나머지 손가락 이동 무시',
+    JSON.stringify(scaled[0].points)==='[[200,200],[200,280]]' && scaled[0].width===4 &&
+    scaled[0].pressures.join()===pen.pressures.join() &&
+    JSON.stringify(scaled[1].points)==='[[160,200]]' && scaled[1].width===4 && scaled[1].engine===dot.engine &&
+    JSON.stringify(scaled[2].points)==='[[120,200],[120,280]]' && scaled[2].width===32 && scaled[2].marker &&
+    JSON.stringify(scaled.slice(3))===JSON.stringify(initial.slice(3)) &&
+    zoom()==='100%' && !$('.diary.zooming') && $('.diary.has-lasso') &&
+    w.diaryBackupRows({format:'teum.diary.ink.v1',rows:scaled.map(value=>({key:'day:'+ds,value}))},['⭐'])?.length===5);
+  // 취소된 포인터에서는 저장하지 않는다.
+  const beforeCancel=JSON.stringify(saved());
+  ptr(1,'down',200,200); ptr(2,'down',200,280); ptr(2,'move',200,240);
+  ptr(2,'cancel',200,240); ptr(1,'up',200,200);
+  ck('포인터 취소 시 미리보기 제거, 원본과 선택 유지',
+    JSON.stringify(saved())===beforeCancel && !$('[data-id=pen]').hasAttribute('transform') &&
+    !w.syncBusy() && $('.diary.has-lasso'));
+  // 붙여넣기 대기 중에는 두 손가락 조절을 시작하지 않는다.
+  $('.diary-lasso-copy').click(); $('.diary-lasso-paste').click();
+  ptr(1,'down',200,200); ptr(2,'down',200,280); ptr(2,'move',200,360); ptr(1,'up',200,200); ptr(2,'up',200,360);
+  ck('붙여넣기 대기 중에는 두 손가락 변형을 막고 복사본은 회전·확대된 크기 유지',
+    JSON.stringify(saved())===beforeCancel && $('.diary-lasso-paste').getAttribute('aria-pressed')==='true');
+  trace([[950,450],[950,450]],1);
+  const pastedPen=saved().find(s=>s.side===1 && !s.marker && s.points.length===2);
+  ck('확대·회전 후 복사한 글씨를 붙이면 변환된 모양과 굵기를 그대로 복제',
+    pastedPen && pastedPen.width===4 && Math.abs((pastedPen.points[1][1]-pastedPen.points[0][1])-80)<.1 &&
+    Math.abs(pastedPen.points[1][0]-pastedPen.points[0][0])<.1);
+  $('[data-tool=undo]').click(); // 붙여넣기 취소
+  $('[data-tool=undo]').click(); // 회전·확대 취소
+  ck('실행 취소 한 번으로 회전과 확대한 세 획의 좌표와 굵기 원복',
+    JSON.stringify(saved().map(({updatedAt,...rest})=>rest))===JSON.stringify(initial));
+  $('[data-tool=redo]').click();
+  ck('다시 실행으로 회전·확대 복원',
+    JSON.stringify(saved()[0].points)==='[[200,200],[200,280]]' && saved()[0].width===4 && saved()[2].width===32);
+  w.close();
+
+  // 펜 전용이 꺼진 터치 환경: 한 손가락 이동 → 두 손가락 회전·확대, 작은 글씨 양옆 잡기, 빈 곳 지면 확대
+  const t=boot(baseState(),{lastview:'diary',ipad:false});
+  const tSaved=()=>JSON.parse(t.window.localStorage.getItem(key));
+  t.window.localStorage.setItem(key,JSON.stringify(initial));
+  t.$('.diary-range').click(); t.$('.date-picker input').value=ds;
+  t.$('.date-picker input').dispatchEvent(new t.window.Event('change')); t.$('[data-mode=day]').click();
+  const tLayers=t.$$('.diary-ink');
+  tLayers.forEach((layer,i)=>layer.getBoundingClientRect=()=>new t.window.DOMRect(i*724,0,724,912));
+  const tPtr=(id,type,x,y,side=0)=>{
+    const e=new t.window.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:id},pointerType:{value:'touch'}});
+    tLayers[side].dispatchEvent(e);
+  };
+  t.$('button[data-tool=lasso]').click();
+  [[180,180],[260,180],[260,260],[180,260],[180,180]].forEach(([x,y],i)=>tPtr(1,i===0?'down':i===4?'up':'move',x,y));
+  // 한 손가락으로 (+30,+20) 이동한 뒤 두 번째 손가락을 더해 2배 확대 + 90도 회전.
+  tPtr(1,'down',200,200); tPtr(1,'move',230,220);
+  tPtr(2,'down',270,220); tPtr(2,'move',230,300);
+  tPtr(1,'up',230,220); tPtr(2,'up',230,300);
+  ck('한 손가락 이동에서 이어진 두 손가락 확대·회전 반영',
+    JSON.stringify(tSaved()[0].points)==='[[230,220],[230,300]]' && tSaved()[0].width===4 && t.$('.diary.has-lasso'));
+  t.$('[data-tool=undo]').click();
+  ck('이동에서 이어진 확대·회전을 한 번에 실행 취소',
+    JSON.stringify(tSaved()[0].points)==='[[200,200],[240,200]]' && tSaved()[0].width===2);
+  // 다시 선택하고 두 손가락 모두 상자 바깥 양옆에 둬도 선택이 풀리지 않고 확대된다.
+  [[180,180],[260,180],[260,260],[180,260],[180,180]].forEach(([x,y],i)=>tPtr(1,i===0?'down':i===4?'up':'move',x,y));
+  tPtr(1,'down',150,220); tPtr(2,'down',290,220); tPtr(2,'move',430,220);
+  tPtr(1,'up',150,220); tPtr(2,'up',430,220);
+  ck('두 손가락이 모두 점선 바깥 양옆에 닿아도 선택을 유지하며 2배 확대',
+    tSaved()[0].width===4 && Math.abs((tSaved()[0].points[1][0]-tSaved()[0].points[0][0])-80)<.1 &&
+    t.$('.diary-zoom-reset').textContent==='100%' && t.$('.diary.has-lasso'));
+  // 반대쪽 페이지로 한 손가락 드래그 후 두 손가락 회전·확대 → 취소 시 원래 페이지 복원, 완료 시 한 번에 취소.
+  const beforeCross=JSON.stringify(tSaved());
+  tPtr(1,'down',250,220); tPtr(1,'move',924,220);
+  tPtr(2,'down',964,220); tPtr(2,'move',924,260);
+  tPtr(2,'cancel',924,260); tPtr(1,'up',924,220);
+  ck('반대 페이지로 넘긴 뒤 두 손가락 취소 시 원래 페이지와 선택 복원',
+    JSON.stringify(tSaved())===beforeCross && t.$$('.diary-left .chosen').length===3 && !t.$('.diary-right .chosen'));
+  tPtr(1,'down',250,220); tPtr(1,'move',924,220);
+  tPtr(2,'down',964,220); tPtr(2,'move',924,300);
+  tPtr(1,'up',924,220); tPtr(2,'up',924,300);
+  ck('반대 페이지로 넘기며 이어진 두 손가락 확대·회전 저장',
+    tSaved().slice(0,3).every(v=>v.side===1) && tSaved()[0].width===8 && t.$$('.diary-right .chosen').length===3);
+  t.$('[data-tool=undo]').click();
+  ck('페이지 이동과 회전·확대를 한 번에 원복',
+    tSaved().slice(0,3).every(v=>v.side===0) && tSaved()[0].width===4);
+  // 다시 선택하고 빈 곳에서 두 손가락 확대하면 선택을 유지한 채 지면만 확대된다.
+  [[200,150],[450,150],[450,300],[200,300],[200,150]].forEach(([x,y],i)=>tPtr(1,i===0?'down':i===4?'up':'move',x,y));
+  tPtr(1,'down',520,700); tPtr(2,'down',620,700); tPtr(2,'move',720,700);
+  tPtr(1,'up',520,700); tPtr(2,'up',720,700);
+  ck('올가미 선택 중에도 빈 곳에서는 선택을 유지한 채 지면만 확대',
+    t.$('.diary-zoom-reset').textContent==='200%' && t.$('.diary.has-lasso') && !t.getErr() && !getErr());
+  t.window.close();
+}
+
+{
   section('다이어리 필기 도구 위치');
   for(const [ipad,toolsTop,top] of [[true,undefined,true],[false,undefined,false],[true,'0',false],[false,'1',true]]){
     const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad,penSettings:toolsTop==null?{}:{toolsTop}});
@@ -3555,6 +3718,30 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await a.sync();await b.sync();
   ck('복사본만 새 ID로 동기화하고 원래 획의 삭제 기록 보존',copyId!==pen.id && b.read().some(x=>x.id===copyId && x.points?.length===2) &&
     b.read().some(x=>x.id===pen.id && x.deleted));
+  const beforePinch=b.read().find(x=>x.id===copyId);
+  const [px,py]=beforePinch.points[0];
+  const realNow=a.window.performance.now.bind(a.window.performance);
+  a.window.performance.now=()=>realNow()+500;
+  for(const [id,type,x,y] of [[11,'down',px,py],[12,'down',px+40,py],[12,'move',px,py+80],[11,'up',px,py],[12,'up',px,py+80]]){
+    const ev=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(ev,{pointerId:{value:id},pointerType:{value:'touch'}});
+    layer.dispatchEvent(ev);
+  }
+  a.window.performance.now=realNow;
+  await a.sync();await b.sync();
+  const afterPinch=b.read().find(x=>x.id===copyId);
+  ck('올가미 두 손가락 확대·회전이 기존 획 ID로 동기화',afterPinch && afterPinch.width===beforePinch.width*2 &&
+    Math.abs((afterPinch.points[1][1]-afterPinch.points[0][1])-(beforePinch.points[1][0]-beforePinch.points[0][0])*2)<.2);
+  a.$('[data-tool=undo]').click();await a.sync();await b.sync();
+  ck('올가미 확대·회전 취소도 다른 기기에 반영',
+    JSON.stringify(b.read().find(x=>x.id===copyId)?.points)===JSON.stringify(beforePinch.points) &&
+    b.read().find(x=>x.id===copyId)?.width===beforePinch.width);
+  // 취소 후 삭제 테스트를 위해 복사본만 다시 선택한다.
+  for(const [type,x,y] of [['down',80,250],['move',520,250],['move',520,370],['up',80,370]]){
+    const ev=new w.MouseEvent('pointer'+type,{bubbles:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(ev,{pointerId:{value:8},pointerType:{value:'pen'}});
+    layer.dispatchEvent(ev);
+  }
   a.$('.diary-lasso-delete').click();await a.sync();await b.sync();
   ck('선택 삭제는 다른 기기에서도 복사본만 지움',b.read().some(x=>x.id===copyId && x.deleted) && b.read().filter(x=>x.points).length===1);
   a.$('.toast-undo').click();await a.sync();await b.sync();

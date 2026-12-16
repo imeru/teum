@@ -1211,7 +1211,7 @@
     };
     mountDiaryInk(book,period.key,scroll);
   }
-  function mountDiaryZoom(book,old,beginPinch,cancelTouch){
+  function mountDiaryZoom(book,old,beginPinch,cancelTouch,canPinchLasso){
     const q=s=>book.querySelector(s), view=q('.diary-scroll'), spread=q('.diary-spread');
     const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
     const fingers=new Map();
@@ -1326,22 +1326,24 @@
         penStart();
         return;
       }
-      if(e.pointerType==='touch' && writing && (diaryPen.penOnly||penBusy()||broad(e))){
+      if(e.pointerType==='touch' && writing && ((diaryPen.penOnly && !canPinchLasso())||penBusy()||broad(e))){
         reject(e); return;
       }
       if(e.pointerType!=='touch'||book.classList.contains('zooming')||(diaryGesture&&diaryGesture.kind!=='touch')) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
       if(fingers.size!==2) return;
+      const points=[...fingers.values()], p=diaryFingerPair(...points);
+      const pinch=beginPinch(p,e.target,points);
+      if(!pinch && writing && diaryPen.penOnly) return;
       // 두 손가락이 모두 떨어질 때까지 조작 대상을 바꾸지 않는다.
       book.classList.add('zooming');
-      const p=diaryFingerPair(...fingers.values());
-      start=beginPinch(p,e.target)||zoomPage(p);
+      start=pinch||zoomPage(p);
       e.preventDefault();
     },true);
     view.addEventListener('pointermove',e=>{
       if(!fingers.has(e.pointerId)) return;
       // 접촉 면적이 뒤늦게 커지면 이미 시작한 손가락 획과 지우개도 취소한다.
-      if(isWriting() && (diaryPen.penOnly||broad(e))){
+      if(isWriting() && ((diaryPen.penOnly && !canPinchLasso())||broad(e))){
         resetFingers(); reject(e); return;
       }
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
@@ -2192,7 +2194,7 @@
     diaryPopup(`<h2>필기 사용법</h2>
       <p>‘완료’나 같은 도구를 다시 누르면 설정창만 닫힙니다. 필기를 끝내고 메모를 편집하려면 ‘선택 및 이동’을 누르세요.</p>
       <p>iPad에서는 필기 도구가 기본으로 화면 위에 표시됩니다. 다이어리 메뉴에서 위아래로 옮기면 이 브라우저가 위치를 기억합니다.</p>
-      <p>‘올가미’로 손글씨를 둘러싸세요. 점선 안을 끌어 옮기거나 ‘색상’을 눌러 선택한 획의 색을 바꿀 수 있습니다. 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
+      <p>‘올가미’로 손글씨를 둘러싸세요. 점선 안을 끌어 옮기거나 두 손가락으로 벌리고 비틀어 크기를 바꾸고 회전할 수 있습니다. ‘색상’을 눌러 선택한 획의 색을 바꾸고, 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
       <p>‘복사’와 ‘붙여넣기’를 차례로 누르고 글씨를 놓을 곳을 짚으세요. 다른 날짜에 붙이려면 복사 후 화살표로 돌아가 날짜를 바꾸세요. ‘삭제’는 선택한 획만 지웁니다. 붙여넣기와 삭제는 각각 한 번에 취소할 수 있습니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
@@ -2228,7 +2230,7 @@
     const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
     const svgNS='http://www.w3.org/2000/svg';
     const nodes=new Map();
-    const {penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch);
+    const {penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch,()=>diaryPen.tool==='lasso'&&!!lasso&&!pasting);
     // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
     function positionSticker(node,item){
       const rect=layers[item.side].getBoundingClientRect();
@@ -2760,7 +2762,8 @@
         g.drag=[...lasso.ids.map(id=>nodes.get(id)),lasso.frame];
         return;
       }
-      clearLasso();
+      // 두 손가락으로 작은 선택 영역을 감쌀 때 첫 손가락이 바깥에 닿아도 기존 선택을 바로 지우지 않는다.
+      if(lasso) lasso.frame.setAttribute('display','none');
       g.loop=[g.start];
       g.outline=document.createElementNS(svgNS,'polygon');
       g.outline.classList.add('diary-lasso');
@@ -2804,10 +2807,37 @@
       }
       if(g.loop){
         g.outline.remove();
-        if(!done||g.loop.length<3) return;
+        if(!done){ lasso?.frame.removeAttribute('display'); return; }
+        clearLasso();
+        if(g.loop.length<3) return;
         const ids=diaryLassoIds(page.items.values(),g.side,g.loop);
         if(ids.length) showLasso(ids,g.side);
         else toast('선택된 필기가 없습니다. 획 전체를 둘러싸세요.');
+        return;
+      }
+      if(g.pinch){
+        for(const node of g.drag) node.removeAttribute('transform');
+        const {ids,side}=lasso;
+        if(!done){
+          if(g.crossed){ refresh(); showLasso(ids,side); }
+          return;
+        }
+        const batch=[];
+        for(const stroke of g.baseStrokes){
+          const before=page.items.get(stroke.id);
+          const after=g.transform?diaryTransformedStroke(stroke,g.transform):stroke;
+          if(before.side!==after.side || before.width!==after.width ||
+             before.points.some((p,i)=>p[0]!==after.points[i][0]||p[1]!==after.points[i][1]))
+            batch.push({id:stroke.id,before,after});
+        }
+        if(!batch.length){
+          if(g.crossed){ refresh(); showLasso(ids,side); }
+          return;
+        }
+        clearLasso();
+        commit(batch);
+        if(g.crossed && g.baseSide===side) refresh();
+        showLasso(ids,g.baseSide);
         return;
       }
       for(const node of g.drag) node.removeAttribute('transform');
@@ -2835,7 +2865,7 @@
       const penEraser=e.pointerType==='pen' && e.button===5;
       if(!current() || !page.ready || book.classList.contains('zooming') || (e.button!==0&&!penEraser)) return;
       const tool=penEraser?'eraser':diaryPen.tool;
-      if(e.pointerType==='touch' && !diaryPen.finger && isInkTool(tool)) return;
+      if(e.pointerType==='touch' && ((diaryPen.penOnly && tool==='lasso') || (!diaryPen.finger && isInkTool(tool)))) return;
       const layer=layers[side], rect=layer.getBoundingClientRect();
       if(!rect.width||!rect.height) return;
       const prior=diaryGesture;
@@ -3075,8 +3105,39 @@
     function cancelTouch(){
       if(diaryGesture?.kind==='touch') up({type:'pointercancel',pointerId:diaryGesture.pointer});
     }
-    function beginPinch(start,target){
+    function beginPinch(start,target,points){
       if(!current()||!page.ready) return;
+      if(diaryPen.tool==='lasso'){
+        if(!lasso||pasting){ cancelTouch(); return; }
+        if(diaryGesture?.loop) cancelTouch();
+        const prev=diaryGesture?.drag?diaryGesture:null;
+        const baseSide=prev?.to??lasso.side, rect=layers[baseSide].getBoundingClientRect();
+        if(!rect.width||!rect.height) return;
+        if(!prev && !touchesDiaryLasso(lasso.box,rect,points[0],points[1])) return;
+        const preShift=prev?.shift||null, crossed=Boolean(prev?.crossed);
+        const drag=prev?.drag||[...lasso.ids.map(id=>nodes.get(id)),lasso.frame];
+        // 한 손가락 이동에서 이어진 변형은 이동된 좌표에서 시작하되 취소 시 원래 위치로 복원한다.
+        const baseStrokes=lasso.ids.map(id=>{
+          const stroke=page.items.get(id);
+          return preShift?{...stroke,side:baseSide,points:diaryMovedPoints(stroke.points,preShift)}:stroke;
+        });
+        const preTransform=preShift?` translate(${preShift.dx} ${preShift.dy}) scale(${preShift.sx} ${preShift.sy})`:'';
+        q('.diary-popup')?.remove();
+        const g=diaryGesture={tool:'lasso',kind:'touch',drag,pinch:true,baseSide,baseStrokes,crossed};
+        g.interrupt=()=>{ if(current()&&diaryGesture===g) finishGesture(g,false); };
+        return {
+          move(pair){
+            if(g!==diaryGesture||!current()) return;
+            g.transform=pinchDiaryLasso(baseStrokes,rect,start,pair);
+            const {a,b,c,d,e,f}=g.transform;
+            const tf=`matrix(${a} ${b} ${c} ${d} ${e} ${f})${preTransform}`;
+            for(const node of drag) node.setAttribute('transform',tf);
+          },
+          finish(done){
+            if(g===diaryGesture&&current()) finishGesture(g,done);
+          }
+        };
+      }
       if(diaryPen.tool!=='select'){
         cancelTouch();
         return;

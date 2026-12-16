@@ -386,6 +386,62 @@ function diaryPasteMove({box,width,height},target,point){
 function diaryMovedPoints(points,{sx,sy,dx,dy}){
   return points.map(([x,y])=>[Math.round((x*sx+dx)*100)/100,Math.round((y*sy+dy)*100)/100]);
 }
+// 두 손가락 사이의 선분이 점선 상자(여유 12px)에 닿으면 작은 글씨도 바로 조절한다.
+function touchesDiaryLasso(box,rect,a,b,pad=12){
+  if(!rect?.width||!rect?.height) return false;
+  const sx=rect.width/724, sy=rect.height/912;
+  const bounds=[
+    [a[0],b[0],rect.left+(box.left-6)*sx-pad,rect.left+(box.right+6)*sx+pad],
+    [a[1],b[1],rect.top+(box.top-6)*sy-pad,rect.top+(box.bottom+6)*sy+pad]
+  ];
+  let t0=0, t1=1;
+  for(const [u,v,min,max] of bounds){
+    const d=v-u;
+    if(!d){ if(u<min||u>max) return false; continue; }
+    let lo=(min-u)/d, hi=(max-u)/d;
+    if(lo>hi) [lo,hi]=[hi,lo];
+    t0=Math.max(t0,lo); t1=Math.min(t1,hi);
+    if(t0>t1) return false;
+  }
+  return true;
+}
+// 화면 좌표에서 등방성 확대·회전을 계산해 비대칭 지면에서도 글씨가 찌그러지지 않게 한다.
+function pinchDiaryLasso(strokes,rect,start,pair){
+  const sx=rect.width/724, sy=rect.height/912;
+  const turn=pair.angle-start.angle, cos=Math.cos(turn), sin=Math.sin(turn);
+  const px=(start.x-rect.left)/sx, py=(start.y-rect.top)/sy;
+  let uMin=Infinity, uMax=-Infinity, vMin=Infinity, vMax=-Infinity;
+  for(const {points} of strokes) for(const [x,y] of points){
+    const dx=x-px, dy=y-py;
+    const u=dx*cos-dy*sin*sy/sx, v=dx*sin*sx/sy+dy*cos;
+    if(u<uMin) uMin=u; if(u>uMax) uMax=u;
+    if(v<vMin) vMin=v; if(v>vMax) vMax=v;
+  }
+  const box=diaryInkBounds(strokes);
+  const origSpan=Math.max(box.right-box.left,box.bottom-box.top,1);
+  const fit=Math.min(uMax>uMin?724/(uMax-uMin):Infinity,vMax>vMin?912/(vMax-vMin):Infinity);
+  const maxScale=Math.min(4,fit);
+  const minScale=Math.min(maxScale,Math.max(.2,Math.min(.5,12/origSpan)));
+  const scale=Math.min(maxScale,Math.max(minScale,pair.distance/start.distance));
+  // 상한과 하한에서도 중심에 가까운 손가락을 따라가도록 남는 간격을 보정한다.
+  const cx=rect.left+(box.left+box.right)/2*sx, cy=rect.top+(box.top+box.bottom)/2*sy;
+  const along=((cx-start.x)*Math.cos(start.angle)+(cy-start.y)*Math.sin(start.angle))/start.distance;
+  const extra=(pair.distance-start.distance*scale)*Math.min(.5,Math.max(-.5,along));
+  const rawQx=(pair.x+extra*Math.cos(pair.angle)-rect.left)/sx;
+  const rawQy=(pair.y+extra*Math.sin(pair.angle)-rect.top)/sy;
+  const qx=Math.max(-scale*uMin,Math.min(724-scale*uMax,rawQx));
+  const qy=Math.max(-scale*vMin,Math.min(912-scale*vMax,rawQy));
+  const a=scale*cos, b=scale*sin*sx/sy, c=-scale*sin*sy/sx, d=scale*cos;
+  return {a,b,c,d,e:qx-(a*px+c*py),f:qy-(b*px+d*py),scale};
+}
+function diaryTransformedStroke(stroke,{a,b,c,d,e,f,scale}){
+  const clamp=(v,max)=>Math.min(max,Math.max(0,Math.round(v*100)/100))||0;
+  return {
+    ...stroke,
+    width:Math.round(Math.min(32,Math.max(1,stroke.width*scale))*100)/100,
+    points:stroke.points.map(([x,y])=>[clamp(a*x+c*y+e,724),clamp(b*x+d*y+f,912)])
+  };
+}
 // 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.
 function diaryFingerPair([x1,y1],[x2,y2]){
   return {x:(x1+x2)/2,y:(y1+y2)/2,distance:Math.max(1,Math.hypot(x2-x1,y2-y1)),angle:Math.atan2(y2-y1,x2-x1)};
