@@ -1050,6 +1050,30 @@
     '자연':'🌸 🌷 🌻 🌼 🌹 🌱 🍀 🌵 🍁 🍂 🌈 ☁️ 🌧️ ❄️ 🌙 🌊 🐶 🐱 🐰 🐻 🐼 🐥 🦋 🐳'.split(' ')
   };
   const diaryEmoji=Object.values(diaryEmojiGroups).flat();
+  const isWriting=(tool=diaryPen.tool)=>tool==='pen'||tool==='marker'||tool==='eraser';
+  function diaryTextLocked(node){
+    const target=node?.nodeType===1?node:node?.parentElement;
+    return target?.closest('.diary.writing') && !target.closest('.diary-popup');
+  }
+  // 손을 먼저 댄 경우 필기 모드에 들어간 뒤에도 브라우저의 선택 영역이 생길 수 있다.
+  function clearDiarySelection(){
+    if(currentView!=='diary'||!isWriting()) return;
+    const selection=window.getSelection();
+    if(selection && !selection.isCollapsed && (diaryTextLocked(selection.anchorNode)||diaryTextLocked(selection.focusNode)))
+      selection.removeAllRanges();
+  }
+  document.addEventListener('selectionchange',clearDiarySelection);
+  function setDiaryTextLock(book,writing){
+    book.classList.toggle('writing',writing);
+    if(writing){
+      const note=book.querySelector('#diaryNote');
+      if(note.selectionStart!==note.selectionEnd) note.setSelectionRange(note.selectionEnd,note.selectionEnd);
+      if(book.querySelector('.diary-scroll').contains(document.activeElement)) document.activeElement.blur();
+      clearDiarySelection();
+    }
+    // SVG 아래의 글자와 입력란만 잠가 펜 이벤트와 도구 조작은 그대로 둔다.
+    for(const node of book.querySelectorAll('.diary-sheet > :not(.diary-ink)')) node.toggleAttribute('inert',writing);
+  }
   function diaryPopup(html,position=''){
     const popup=el(`<div class="diary-popup ${position}">${html}</div>`);
     $('.diary').appendChild(popup);
@@ -1203,7 +1227,6 @@
         }
       };
     }
-    const isWriting=()=>['pen','marker','eraser'].includes(diaryPen.tool);
     const penBusy=()=>diaryGesture?.kind==='pen'||performance.now()<palmUntil;
     const broad=e=>e.width>=40||e.height>=40;
     function resetFingers(){
@@ -1228,6 +1251,9 @@
       if(e.cancelable) e.preventDefault();
       e.stopPropagation();
     }
+    for(const type of ['selectstart','contextmenu','dragstart']) book.addEventListener(type,e=>{
+      if(diaryTextLocked(e.target)) reject(e);
+    },true);
     book.addEventListener('pointerdown',e=>{
       if(view.contains(e.target)) return;
       const target=control(e);
@@ -2137,7 +2163,7 @@
       <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
       <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
-      <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
+      <p>필기하거나 지울 때는 글자 선택과 메모 입력이 잠깁니다. 선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
   }
@@ -2228,6 +2254,7 @@
       if(node.parentNode!==layers[item.side]) layers[item.side].appendChild(node);
     }
     function renderTools(){
+      if(book.dataset.tool!==diaryPen.tool) setDiaryTextLock(book,isWriting());
       book.dataset.tool=diaryPen.tool;
       book.classList.toggle('pen-only',diaryPen.penOnly);
       for(const b of buttons){
@@ -2542,7 +2569,7 @@
       capturePointer(layer,e.pointerId);
       const id=tool==='select'?before.id:uid();
       const g=diaryGesture={id,side,tool,pointer:e.pointerId,kind:e.pointerType,rect,start:point};
-      const writing=tool==='pen'||tool==='marker'||tool==='eraser';
+      const writing=isWriting(tool);
       if(writing){
         g.interrupt=()=>{ if(current()&&diaryGesture===g) finishGesture(g,false); };
       }

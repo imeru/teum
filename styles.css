@@ -668,7 +668,12 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-actions button,.diary-head button,.diary-check,.diary-day-add,.diary-tools button{display:grid;place-items:center;min-height:40px;min-width:36px}
 .diary #diaryToday{border:1px solid #566878;border-radius:8px;min-height:34px;width:4.1em}
 .diary-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;overflow-anchor:none;position:relative}
-.diary.pen-only:is([data-tool=pen],[data-tool=marker],[data-tool=eraser]) .diary-scroll{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.diary.writing.pen-only .diary-scroll{touch-action:none}
+/* 지면 아래의 메모 입력란과 도구 모음에도 직접 적용한다. 팝업의 입력과 선택은 유지한다. */
+.diary.writing > :not(.diary-popup),.diary.writing > :not(.diary-popup) *{
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none
+}
+.diary.writing [inert],.diary.writing [inert] *{pointer-events:none}
 .diary-scroll:after{content:"";position:absolute;top:0;left:0;width:var(--sheet-width);height:var(--sheet-height);pointer-events:none}
 .diary-spread{height:100%;min-height:610px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));transform-origin:0 0}
 .diary-zoom{display:flex;align-items:center;position:absolute;right:2vw;color:var(--sub);font-variant-numeric:tabular-nums}

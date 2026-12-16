@@ -2408,6 +2408,58 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('다이어리 필기 중 제목 선택과 메모 입력 방지');
+  const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+  const doc=w.document, selection=w.getSelection(), note=$('#diaryNote');
+  const tool=name=>$('button[data-tool='+name+']').click();
+  const allowed=(target,type)=>target.dispatchEvent(new w.Event(type,{bubbles:true,cancelable:true}));
+  const selectText=target=>{
+    const range=doc.createRange();
+    range.selectNodeContents(target);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    doc.dispatchEvent(new w.Event('selectionchange'));
+    return selection.toString();
+  };
+  const title=$('.diary-goals h2');
+  note.value='필기 전 메모';
+  note.dispatchEvent(new w.Event('input'));
+  note.focus(); note.setSelectionRange(1,4);
+  ck('선택 도구에서 제목 선택 가능',selectText(title)===title.textContent && allowed(title,'selectstart'));
+  tool('pen');
+  ck('펜으로 전환하면 제목과 메모 선택 해제',selection.isCollapsed && note.selectionStart===note.selectionEnd &&
+    doc.activeElement!==note && note.value==='필기 전 메모');
+  ck('필기 레이어와 도구는 유지하고 양쪽 지면의 내용만 잠금',
+    ['.diary-head','.diary-days','.diary-goals','.diary-memo'].every(s=>$(s).hasAttribute('inert')) &&
+    !$('.diary-ink').closest('[inert]') && !$('.diary-tools').closest('[inert]'));
+  ck('제목 길게 누르기와 도구 모음의 글자 선택 및 이미지 끌기 방지',
+    !allowed(title.firstChild,'selectstart') && !allowed($('.diary-ink'),'contextmenu') &&
+    !allowed($('.diary-brand img'),'dragstart') && !allowed($('.diary-zoom-reset'),'selectstart'));
+  ck('필기 중 뒤늦게 생긴 선택 해제',selectText(title)==='' && selectText($('.diary-range strong'))==='');
+  tool('color');
+  const popup=$('.diary-popup small');
+  ck('필기 설정과 다이어리 밖의 글자 선택 유지',allowed(popup,'selectstart') && selectText(popup)===popup.textContent &&
+    selectText($('#viewTitle'))===$('#viewTitle').textContent);
+  $('[data-pen-only]').click();
+  tool('marker');
+  ck('펜 전용을 꺼도 형광펜 사용 중에는 문자 선택 차단',!$('.diary').classList.contains('pen-only') && !allowed(note,'selectstart'));
+  tool('eraser');
+  ck('지우개에서 메모 잠금과 설정 조작 유지',note.closest('[inert]') && allowed($('[data-pen-only]'),'contextmenu'));
+  tool('select');
+  note.focus();
+  ck('선택 도구로 돌아오면 메모 편집과 제목 선택 복원',!$('.diary [inert]') && doc.activeElement===note &&
+    note.value==='필기 전 메모' && allowed(title,'selectstart') && selectText(title)===title.textContent);
+  tool('pen');
+  for(const mode of ['month','day','week']){
+    $('.diary-tabs [data-mode='+mode+']').click();
+    ck(mode+' 화면 전환 후에도 지면 선택 차단',$('.diary-view-'+mode+' #diaryNote').closest('[inert]') &&
+      !allowed($('.diary-goals h2'),'selectstart') && (mode!=='day'||$('.diary-todos').hasAttribute('inert')));
+  }
+  ck('필기 중 선택 처리 오류 없음',!getErr());
+  w.close();
+}
+
+{
   section('손바닥 접촉 중 짧은 펜 획 복구');
   for(const engine of ['teum','perfect-freehand']){
     const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
