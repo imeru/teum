@@ -763,7 +763,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-tools .ico-sm{width:clamp(21px,2vw,27px);height:clamp(21px,2vw,27px);stroke-width:1.45}
 .diary-tools button[data-tool=color],.diary-tools button[data-tool=undo]{margin-left:clamp(4px,.85vw,12px)}
 .diary-tools button[data-tool=color]:before,.diary-tools button[data-tool=undo]:before{content:"";width:1px;height:55%;position:absolute;background:#d7d5d0;left:calc(-1 * clamp(3px,.63vw,9px))}
-.diary-tools i,.diary-colors i{display:block;width:21px;height:21px;border-radius:50%}
+.diary-tools i,.diary-colors i{display:block;width:21px;height:21px;border-radius:50%;box-shadow:inset 0 0 0 1px #132c4226}
 .diary-ink{position:absolute;inset:0;z-index:1;width:100%;height:100%;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .diary-ink :is(text,use,image){font-family:"Apple Color Emoji","Segoe UI Emoji",sans-serif;cursor:grab;touch-action:none}
 .diary-ink use,.diary-art svg{filter:drop-shadow(0 1px 1px #72552f47)}
@@ -772,7 +772,8 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-ink .chosen{filter:drop-shadow(0 0 4px #417da6)}
 .diary[data-tool=select] .diary-ink{pointer-events:none;touch-action:auto}
 .diary[data-tool=select] .diary-ink :is(text,use,image){pointer-events:all}
-.diary-eraser-ring{position:absolute;transform:translate(-50%,-50%);border:1px solid #536976;border-radius:50%;background:#fff9;pointer-events:none;z-index:2}
+.diary-eraser-ring,.diary-eraser-preview i{border:1px solid #536976;border-radius:50%;background:#fffc;pointer-events:none}
+.diary-eraser-ring{position:absolute;transform:translate(-50%,-50%);z-index:2}
 .diary-tools button[data-erase=part]:after{content:"";position:absolute;right:15%;top:12%;width:7px;height:7px;border:1px dashed currentColor;border-radius:50%}
 .ink-sync-option{display:flex;align-items:center;gap:8px;cursor:pointer}
 .ink-sync-option input{width:18px;height:18px;accent-color:var(--focus)}
@@ -784,7 +785,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-menu button{display:flex;align-items:center;gap:12px;min-height:42px;width:100%;text-align:left;padding:0 8px}
 .diary-help{width:350px;line-height:1.6}
 .diary-help p:last-child{color:var(--sub)}
-.diary-popup input:not([type=checkbox],[type=range],[type=file]){min-width:0;color:inherit;border:1px solid #aab4b8;flex:1;border-radius:8px;background:#fff;padding:9px 12px;font-size:16px}
+.diary-popup input:not([type=checkbox],[type=range],[type=file],[type=color]){min-width:0;color:inherit;border:1px solid #aab4b8;flex:1;border-radius:8px;background:#fff;padding:9px 12px;font-size:16px}
 .diary-popup label{gap:12px}
 .diary-popup small{color:var(--sub);font-size:.87em}
 .diary-new{gap:8px;margin:10px 0 18px}
@@ -801,9 +802,11 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-art{margin-bottom:12px}
 .diary-art svg{width:39px;height:39px}
 .diary-palette button,.diary-decor button,.diary-sticker-edit button{width:48px;height:44px;border-radius:12px;display:grid;place-items:center}
-.diary-eraser{width:274px}
+.diary-eraser{width:324px}
 .diary-erase-modes{display:flex;gap:6px}
 .diary-eraser button{width:auto;flex:1;font-weight:550}
+.diary-eraser-preview{display:grid;place-items:center;height:66px;margin-top:8px;background:linear-gradient(var(--sub),var(--sub)) center/80% 2px no-repeat}
+.diary-eraser-preview i{aspect-ratio:1}
 .diary-decor button{width:100%;min-width:0}
 .diary-sticker-head,.diary-decor .diary-photo{display:flex;align-items:center;justify-content:space-between}
 .diary-decor .diary-photo{width:auto;height:36px;gap:5px;font-weight:550;padding:0 10px;background:#e9eee7}
@@ -812,20 +815,25 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-emoji-tabs button{height:36px;font-weight:550}
 .diary-emoji-tabs button[aria-pressed=true]{background:#e1eddd}
 .diary-pen-options{width:324px}
-.diary-colors,.diary-sticker-actions{display:flex;gap:4px}
-.diary-colors button{flex:1;min-width:0}
-.diary-pen-heading{display:flex;align-items:center;justify-content:space-between;margin:14px 3px 7px;font-weight:550}
-.diary-pen-heading small{font-weight:400}
-.diary-engines{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-.diary-engines button{width:100%;height:auto;min-width:0;border:1px solid #d7d5d0;padding:3px 3px 9px;font-size:.94em}
-.diary-engines button[aria-pressed=true]{border-color:#7b9778;font-weight:600}
-.diary-engines svg{display:block;width:100%;height:42px;pointer-events:none}
+.diary-sticker-actions{display:flex;gap:4px}
+.diary-colors{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+.diary-colors button{width:100%;min-width:0}
+.diary-colors button[aria-pressed=true]{background:none}
+.diary-colors i{width:25px;height:25px}
+.diary-colors button[aria-pressed=true] i{outline:2px solid var(--navy);outline-offset:3px}
+.diary-custom-color{display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px}
+.diary-custom-color button{width:auto;height:40px;background:#e9eee7;padding:0 14px;font-weight:550}
+.diary-custom-color input[type=color]{width:32px;height:32px;cursor:pointer;padding:2px;background:none;border:1px solid #aab4b8;border-radius:9px}
+.diary-saved-colors{border-top:1px solid #d7d5d0;padding-top:9px}
+.diary-saved-colors .diary-colors{max-height:88px;overflow:auto}
+.diary-pen-preview{display:block;width:100%;height:42px;margin-top:8px;pointer-events:none}
 .diary-marker-preview{display:grid;place-items:center;height:40px;margin-top:8px}
 .diary-marker-preview i{width:90%;border-radius:20px;opacity:.45}
 .diary-palette label{min-height:40px;padding:6px 3px;cursor:pointer}
 .diary-palette .diary-width{margin:4px 0;border-bottom:1px solid #d7d5d0}
 .diary-palette input{margin:0;accent-color:#153349;width:18px;height:18px}
 .diary-width input[type=range]{min-width:0;flex:1;height:38px;touch-action:none}
+.diary-eraser .diary-width output{min-width:5ch}
 .diary-width output{min-width:4ch;font-variant-numeric:tabular-nums;text-align:right}
 .diary-palm+small{display:block;padding:0 3px;line-height:1.55;word-break:keep-all}
 .diary-sticker-edit{padding:7px 10px;display:grid;grid-template-columns:1fr auto;align-items:center;font-size:22px}

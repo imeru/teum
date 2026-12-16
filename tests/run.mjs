@@ -39,6 +39,7 @@ function boot(state, opts = {}) {
   if (state) window.localStorage.setItem('flowdo.state.v1', JSON.stringify(state));
   if (opts.planview) window.localStorage.setItem('flowdo.planview', opts.planview);
   if (opts.lastview) window.localStorage.setItem('flowdo.lastview', opts.lastview);
+  for(const [key,value] of Object.entries(opts.penSettings||{})) window.localStorage.setItem('flowdo.diary.'+key,value);
   if (!opts.firstRun) window.localStorage.setItem('flowdo.guideSeen', '1'); // 기본은 가이드 본 상태
   if (opts.lastAuth) window.localStorage.setItem('flowdo.lastAuth', JSON.stringify(opts.lastAuth)); // 오프라인 그레이스용 이전 로그인 기록
   if (opts.supabase) window.supabase = opts.supabase; // Supabase 스텁 — 세션 확인 경로(만료·거부·무응답) 검증용
@@ -2117,6 +2118,104 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('지우개 크기와 실제 삭제 범위');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',penSettings:{eraserSize:0}});
+  let now=1000;
+  w.performance.now=()=>now;
+  const layer=$('.diary-ink'), tool=t=>$('button[data-tool='+t+']').click();
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  const point=(type,x,y,kind='pen')=>{
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:1},pointerType:{value:kind}});
+    layer.dispatchEvent(e);
+  };
+  const size=n=>{
+    const slider=$('[data-eraser-size]');
+    slider.value=n;
+    slider.dispatchEvent(new w.Event('input'));
+  };
+  const ink=()=>$$('.diary-ink path').map(n=>n.getAttribute('d'));
+  tool('pen'); point('down',100,200); point('up',500,200);
+  const original=ink()[0];
+  tool('eraser');
+  ck('범위 밖 지우개 설정은 기본 지름 20px로 복구',$('[data-eraser-size]').value==='20');
+  size(6);
+  ck('슬라이더와 미리보기 크기가 함께 변경',$('.diary-eraser-preview i').style.width==='6px' &&
+    $('.diary-eraser output').textContent==='6px');
+  point('down',300,210);point('up',300,210);
+  ck('작은 획 지우개는 근처의 선을 지우지 않음',ink()[0]===original);
+  tool('eraser');size(40);point('down',300,210);
+  ck('실제 지우개 표시와 설정 지름 일치',$('.diary-eraser-ring').style.width==='40px' &&
+    $('.diary-eraser-ring').style.height==='40px');
+  point('up',300,210);
+  ck('같은 위치에서 큰 획 지우개는 선 삭제',ink().length===0 && $('.diary-eraser-ring').hidden);
+  tool('undo');tool('eraser');
+  ck('다시 열면 선택한 크기 유지',$('[data-eraser-size]').value==='40' &&
+    w.localStorage.getItem('flowdo.diary.eraserSize')==='40');
+  $('.diary-eraser [data-erase=part]').click();
+  now+=300; // 펜을 뗀 직후의 손바닥 차단 시간이 지난 뒤 의도적으로 터치한다.
+  point('down',300,200,'touch');point('up',300,200,'touch');
+  ck('손가락 일부 지우기도 설정한 반지름과 펜 굵기에 맞춰 자름',
+    ink().join()==='M100,200L278.75,200,M321.25,200L500,200');
+  tool('undo');
+  ck('지우개 크기 변경 후에도 원본 복원',ink()[0]===original && !getErr());
+  w.close();
+}
+
+{
+  section('다이어리 기본 색과 저장한 색');
+  const penSettings={penColor:'invalid',markerColor:'#88BBEF',colors:'["#00BBAA","#00bbaa","bad",null,42]',eraserSize:40};
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',ipad:true,penSettings});
+  const layer=$('.diary-ink'), tool=t=>$('button[data-tool='+t+']').click();
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  const picker=()=>$('.diary-custom-color input');
+  const save=()=>$('[data-save-color]').click();
+  const colors=()=>$$('.diary-saved-colors [data-color]').map(b=>b.dataset.color);
+  const draw=x=>{
+    for(const type of ['pointerdown','pointerup']){
+      const e=new w.MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:100});
+      Object.defineProperties(e,{pointerId:{value:2},pointerType:{value:'pen'}});
+      layer.dispatchEvent(e);
+    }
+  };
+  tool('pen');tool('color');
+  ck('기본 색 12개와 남색 초기값, 유효한 저장 색만 표시',$$('.diary-pen-options > .diary-colors button').length===12 &&
+    picker().type==='color' && picker().value==='#173864' && colors().join()==='#00bbaa');
+  $('[data-color="#264dbe"] i').click();
+  ck('기본 색 선택도 색상 선택기와 도구에 반영',picker().value==='#264dbe' &&
+    $('[data-tool=color] i').style.background===$('[data-color="#264dbe"] i').style.background);
+  draw(50);tool('pen');
+  picker().value='#e97912';
+  picker().dispatchEvent(new w.Event('input'));
+  save();
+  ck('직접 선택한 색 저장과 현재 펜 색 유지',colors().join()==='#e97912,#00bbaa' &&
+    $('[data-save-color]').textContent==='저장 해제' && w.localStorage.getItem('flowdo.diary.penColor')==='#e97912');
+  draw(100);tool('marker');tool('color');
+  ck('형광펜은 색을 따로 기억하고 저장 목록은 공유',picker().value==='#88bbef' && colors().length===2);
+  $('[data-color="#00bbaa"]').click();
+  draw(150);
+  const key=w.startOfWeekDS(todayDS);
+  const strokes=JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+key));
+  ck('색 변경은 다음 획에만 반영하고 백업에 유지',strokes.map(s=>s.color).join()==='#264dbe,#e97912,#00bbaa' &&
+    w.diaryBackupRows({format:'teum.diary.ink.v1',rows:strokes.map(value=>({key,value}))},[])[1].value.color==='#e97912');
+  tool('pen');tool('color');save();
+  ck('목록에서만 해제하고 현재 펜 색 유지',colors().join()==='#00bbaa' && picker().value==='#e97912' &&
+    $('[data-save-color]').textContent==='색상 저장');
+  const stored=Object.fromEntries(Object.keys(penSettings).map(k=>[k,w.localStorage.getItem('flowdo.diary.'+k)]));
+  ck('색 저장 중 런타임 오류 없음',!getErr());
+  w.close();
+  const r=boot(baseState(),{lastview:'diary',penSettings:stored});
+  r.$('button[data-tool=color]').click();
+  ck('재시작 후 펜 색과 저장 목록 복원',r.$('.diary-custom-color input').value==='#e97912' &&
+    r.$$('.diary-saved-colors button').length===1);
+  r.$('button[data-tool=marker]').click();r.$('button[data-tool=color]').click();
+  ck('형광펜 색 독립 복원',r.$('.diary-custom-color input').value==='#00bbaa');
+  r.$('button[data-tool=eraser]').click();
+  ck('지우개 크기도 복원',r.$('[data-eraser-size]').value==='40' && !r.getErr());
+  r.window.close();
+}
+
+{
   section('다이어리 확대와 두 손가락 제스처');
   const { window:w, $, $$, getErr } = boot(baseState(), { lastview:'diary' });
   const zoom = () => $('.diary-zoom-reset')?.textContent;
@@ -2274,8 +2373,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
-  section('두 필기 방식 비교와 굵기 슬라이더');
-  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
+  section('단일 펜과 굵기 슬라이더');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',penSettings:{engine:'perfect-freehand'}});
   const layer=$('.diary-ink'),key=w.startOfWeekDS(todayDS);
   layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
   const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+key)||'[]');
@@ -2290,27 +2389,30 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     for(const type of ['input','change']) slider.dispatchEvent(new w.Event(type,{bubbles:true}));
   };
   const palette=()=>$('button[data-tool=pen]').click();
-  const preview=()=>$('[data-engine="perfect-freehand"] path').getAttribute('d');
+  const preview=()=>$('.diary-pen-preview path').getAttribute('d');
   palette();palette();
   const demo=preview();
-  ck('기본은 기존 펜, 두 미리보기와 연속 굵기 제공',$('[data-engine=teum]').getAttribute('aria-pressed')==='true' &&
-    $$('.diary-engines path').length===2 && demo.endsWith('Z') && $('[data-width]').type==='range' && $('[data-width]').step==='0.1');
+  ck('이전 설정에 관계없이 펜 하나와 연속 굵기 제공',!$('[data-engine]') &&
+    $$('.diary-pen-preview path').length===1 && demo.startsWith('M') && $('[data-width]').type==='range' && $('[data-width]').step==='0.1');
   pen('down',90,100);pen('move',140,100);pen('up',140,140);
   const first=$('.diary-ink path').getAttribute('d');
   palette();
-  ck('같은 실제 획을 두 방식에 사용',preview()!==demo && $('.diary-pen-heading small').textContent==='방금 쓴 획 비교' &&
-    $('[data-engine=teum] path').getAttribute('d')!==preview());
+  ck('방금 쓴 실제 획을 미리보기에 사용',preview()!==demo && preview()===w.diaryPath(w.diaryPenSample(saved()[0]).points,true));
   const prev=preview();
-  width('3.7');$('[data-engine="perfect-freehand"]').click();
-  ck('굵기는 미리보기와 설정에 즉시 반영, 원본은 유지',preview()!==prev && $('.diary-width output').textContent==='3.7' &&
-    w.localStorage.getItem('flowdo.diary.penWidth')==='3.7' && w.localStorage.getItem('flowdo.diary.engine')==='perfect-freehand' &&
+  width('3.7');
+  ck('굵기는 미리보기와 설정에 즉시 반영, 원본은 유지',preview()===prev && $('.diary-pen-preview path').getAttribute('stroke-width')==='3.7' &&
+    $('.diary-width output').textContent==='3.7' && w.localStorage.getItem('flowdo.diary.penWidth')==='3.7' &&
     saved().length===1 && saved()[0].width===2.5 && !saved()[0].engine && $('.diary-ink path').getAttribute('d')===first);
   pen('down',100,300);pen('move',140,360);pen('move',180,300);pen('up',220,360);
   const zigzag=saved()[1];
-  ck('연속 급회전은 꼭짓점을 보존하고 구간별 외곽선으로 연결',zigzag.width===3.7 && zigzag.engine==='perfect-freehand' &&
+  ck('연속 급회전은 꼭짓점을 보존하고 끝까지 연결',zigzag.width===3.7 && !zigzag.engine &&
     !zigzag.pressures && JSON.stringify(zigzag.points)==='[[100,300],[140,360],[180,300],[220,360]]' &&
-    w.diaryInkPath(zigzag).split('Z').length===4 && $('.diary-ink path[stroke=none]').getAttribute('d')===w.diaryInkPath(zigzag));
-  const valid=points=>/^M.+Z$/.test(w.diaryInkPath({...zigzag,points})) && !/NaN|Infinity/.test(w.diaryInkPath({...zigzag,points}));
+    $$('.diary-ink path')[1].getAttribute('d')===w.diaryInkPath(zigzag));
+  const legacy={...zigzag,engine:'perfect-freehand'};
+  const oldInk=w.diaryInkPath(legacy);
+  ck('과거 perfect-freehand 획은 구간별 외곽선과 백업 복원 유지',oldInk.split('Z').length===4 &&
+    w.diaryInkPath(w.diaryBackupRows({format:'teum.diary.ink.v1',rows:[{key,value:legacy}]},[])[0].value)===oldInk);
+  const valid=points=>/^M.+Z$/.test(w.diaryInkPath({...legacy,points})) && !/NaN|Infinity/.test(w.diaryInkPath({...legacy,points}));
   ck('점과 매우 짧은 획, 되돌아오는 획도 유효한 경로',valid([[0,0]])&&valid([[5,5],[5,5.1]])&&valid([[5,5],[5,6],[5,5]]));
   palette();$('[data-pressure]').click();
   let frame;
@@ -2324,27 +2426,85 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const line=saved()[2], oldPath=w.diaryInkPath(line);
   const backup=w.diaryBackupRows({format:'teum.diary.ink.v1',rows:[{key,value:line}]},[])[0].value;
   const restored=w.readDiaryInk(key,{format:'teum.diary.page.v1',items:[line]},[])[0];
-  ck('한 번만 중앙선을 보정하며 백업 및 서버 복원 결과 동일',line.points.length===161 && line.pressures.length===161 &&
-    line.points[1][0]<102 && line.points.at(-1)[0]===420 && w.diaryInkPath(backup)===oldPath && w.diaryInkPath(restored)===oldPath);
+  ck('직선의 좌표와 백업 및 서버 복원 결과 동일',line.points.length===161 && line.pressures.length===161 &&
+    line.points[1][0]===102 && line.points.at(-1)[0]===420 && w.diaryInkPath(backup)===oldPath && w.diaryInkPath(restored)===oldPath);
   $('button[data-tool=eraser]').click();$('.diary-eraser [data-erase=part]').click();
   pen('down',300,500);pen('up',300,500);
   const pieces=saved().filter(row=>row.pressures);
-  ck('일부 지우기 후 두 조각의 엔진, 굵기와 필압 유지',pieces.length===2 && pieces.every(p=>
-    p.engine==='perfect-freehand' && p.width===3.7 && p.pressures.length===p.points.length && w.diaryInkPath(p).endsWith('Z')));
+  ck('일부 지우기 후 두 조각의 굵기와 필압 유지',pieces.length===2 && pieces.every(p=>
+    !p.engine && p.width===3.7 && p.pressures.length===p.points.length && w.diaryInkPath(p).endsWith('Z')));
   $('[data-tool=undo]').click();
   ck('실행 취소 시 외곽선까지 일치',saved().length===3 && w.diaryInkPath(saved().find(p=>p.pressures))===oldPath);
   $('[data-tool=redo]').click();
-  ck('다시 실행 시 새 방식 세 획과 기존 펜 한 획 유지',$$('.diary-ink path[stroke=none]').length===3 && $('.diary-ink path').getAttribute('d')===first);
+  ck('다시 실행 시 필압 두 조각과 고정 굵기 두 획 유지',$$('.diary-ink path[stroke=none]').length===2 &&
+    $$('.diary-ink path[fill=none]').length===2 && $('.diary-ink path').getAttribute('d')===first);
   $('button[data-tool=marker]').click();$('button[data-tool=marker]').click();
   width('21.5');
   pen('down',140,600);pen('up',250,600);
   const marker=saved().find(p=>p.marker);
   ck('형광펜은 별도 굵기와 고정 필압 사용',marker.width===21.5 && !marker.engine && !marker.pressures &&
     w.localStorage.getItem('flowdo.diary.markerWidth')==='21.5');
-  palette();palette();$('[data-engine=teum]').click();
+  palette();
   pen('down',90,700);pen('up',200,700);
-  ck('기존 펜으로 복귀 후 다음 획에 펜 굵기 유지',saved().some(p=>!p.engine && p.width===3.7 && p.pressures));
-  ck('필기 방식 전환 런타임 오류 없음',!getErr());
+  ck('펜으로 복귀 후 다음 획에 펜 굵기 유지',!saved().at(-1).engine && saved().at(-1).width===3.7 && saved().at(-1).pressures);
+  const small=(pts)=>{
+    pts.forEach(([x,y],i)=>pen(i?'move':'down',x,y,(i+1)/(pts.length+1)));
+    frame();
+    const draft=$('.diary-ink g path').getAttribute('d');
+    pen('up',...pts.at(-1),0);
+    const stroke=saved().at(-1);
+    ck('작은 획의 미리보기와 저장 후 모양 일치',draft===w.diaryInkPath(stroke));
+    return stroke;
+  };
+  const tremor=Array.from({length:18},(_,i)=>[100+i,100+i%2]);
+  const steady=small(tremor).points;
+  const error=ps=>ps.reduce((sum,p)=>sum+Math.abs(p[1]-100.5),0)/ps.length;
+  ck('1px 간격의 교대 떨림을 줄이되 시작과 끝은 고정',error(steady)<error(tremor)/3 &&
+    steady[0].join()===tremor[0].join() && steady.at(-1).join()===tremor.at(-1).join());
+  const corner=[[100,110],[101,110],[102,110],[102,111],[102,112]];
+  ck('한 픽셀 간격인 작은 ㄱ의 직각 보존',JSON.stringify(small(corner).points)===JSON.stringify(corner));
+  const arc=[[100,150],[104,150],[107,153],[107,157]];
+  const rounded=small(arc);
+  const sharpest=pts=>Math.max(...pts.slice(1,-1).map(([x,y],i)=>{
+    const [a,b]=pts[i], [c,d]=pts[i+2];
+    return Math.acos(((x-a)*(c-x)+(y-b)*(d-y))/(Math.hypot(x-a,y-b)*Math.hypot(c-x,d-y)));
+  }));
+  ck('성긴 곡선의 최대 회전각을 줄이고 필압도 함께 보간',sharpest(rounded.points)<sharpest(arc) &&
+    rounded.points.length===rounded.pressures.length && rounded.pressures.every((p,i,a)=>!i||p>=a[i-1]) &&
+    rounded.pressures[0]===.2 && rounded.pressures.at(-1)===.8);
+  ck('새 곡선은 서버와 백업에서 추가 보정 없이 복원',w.diaryInkPath(rounded)===
+    w.diaryInkPath(w.readDiaryInk(key,{format:'teum.diary.page.v1',items:[rounded]},[])[0]));
+  const zoomed=w.diaryPenBend([1,6],[11,2],[21,6],null,3,3);
+  ck('확대 상태에서도 보정 거리는 화면상 0.56px 이내',Math.hypot(zoomed.mid[0]-11,zoomed.mid[1]-2)*3<=.56);
+  ck('가로세로 비율이 다른 지면에서도 화면상의 직각 보존',!w.diaryPenBend([0,0],[8,4],[16,0],null,.5,1));
+  ck('필기 도구 전환 런타임 오류 없음',!getErr());
+  w.close();
+}
+
+{
+  section('이전 버전의 두 필기 형식 호환');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'today'});
+  const storageKey='flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS);
+  const old={id:'old',at:1,side:0,linear:true,width:3.7,color:'#173864',marker:false,points:[[10,10],[20,20]]};
+  const outline={...old,id:'outline',at:2,engine:'perfect-freehand',points:[[50,75],[250,75],[450,75]],pressures:[.1,.4,.8]};
+  w.localStorage.setItem(storageKey,JSON.stringify([old,outline]));
+  $('.nav[data-view=diary]').click();
+  const paths=()=>$$('.diary-ink path').map(e=>e.getAttribute('d'));
+  const originals=[w.diaryInkPath(old),w.diaryInkPath(outline)];
+  ck('기존 펜과 perfect-freehand가 섞인 지면은 추가 보정 없이 표시',JSON.stringify(paths())===JSON.stringify(originals));
+  const layer=$('.diary-ink');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  $('button[data-tool=eraser]').click();$('.diary-eraser [data-erase=part]').click();
+  for(const type of ['pointerdown','pointerup']){
+    const e=new w.MouseEvent(type,{bubbles:true,cancelable:true,clientX:250,clientY:75});
+    Object.defineProperties(e,{pointerId:{value:1},pointerType:{value:'pen'}});
+    layer.dispatchEvent(e);
+  }
+  const pieces=JSON.parse(w.localStorage.getItem(storageKey)).filter(row=>row.pressures);
+  ck('기존 외곽선을 자른 조각도 형식과 필압 보존',pieces.length===2 && pieces.every(item=>
+    item.engine==='perfect-freehand' && item.width===3.7 && item.points.length===item.pressures.length && w.diaryInkPath(item).endsWith('Z')));
+  $('button[data-tool=undo]').click();
+  ck('취소하면 기존 필기와 일치',JSON.stringify(paths())===JSON.stringify(originals) && !getErr());
   w.close();
 }
 
@@ -2462,7 +2622,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 {
   section('손바닥 접촉 중 짧은 펜 획 복구');
   for(const engine of ['teum','perfect-freehand']){
-    const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+    const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true,penSettings:{engine}});
     const layer=$('.diary-ink'),doc=w.document;
     layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
     const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS))||'[]');
@@ -2482,9 +2642,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       return e.defaultPrevented;
     };
     const pen=(id,x)=>{event('pointerdown',id,x);event('pointerup',id,x+3);};
-    const verify=(name,ok)=>ck(engine+' '+name,ok);
+    const verify=(name,ok)=>ck('이전 설정 '+engine+' '+name,ok);
     $('button[data-tool=pen]').click();$('button[data-tool=color]').click();
-    $('[data-engine="'+engine+'"]').click();$('[data-pressure]').click();
+    $('[data-pressure]').click();
     event('pointerdown',8,510,{pointerType:'touch',width:45});
     event('pointerdown',1,40);event('pointermove',1,43);
     for(let i=0;i<5;i++) pen(2+i,75+10*i);
@@ -2582,7 +2742,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     $('button[data-tool=pen]').click();
     const count=saved().length;
     for(let i=0;i<50;i++) pen(3,30+i*4);
-    verify('연속 50획이 독립적으로 저장됨',saved().length===count+50 && !w.syncBusy() && !getErr());
+    verify('연속 50획이 새 펜으로 독립 저장됨',saved().length===count+50 && saved().every(row=>!row.engine) && !w.syncBusy() && !getErr());
     $('button[data-tool=select]').click();
     event('pointermove',7,660,press);
     verify('선택 도구에는 펜 이동 복구와 탭 차단 미적용',!contact('start',33,660,'stylus',false) &&

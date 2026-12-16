@@ -360,7 +360,7 @@ function diaryPath(points,linear=false){
   return path+'L'+points[points.length-1];
 }
 
-// 새 획은 완만한 구간만 약하게 정리한다. 방향이 60도 이상 바뀌면 짧은 모서리도 그대로 남긴다.
+// 형광펜은 완만한 구간만 약하게 정리한다.
 function diarySmoothPoint(a,b,c){
   const dx=b[0]-a[0], dy=b[1]-a[1], ex=c[0]-b[0], ey=c[1]-b[1];
   const u=Math.hypot(dx,dy), v=Math.hypot(ex,ey);
@@ -373,28 +373,28 @@ function diaryPressureRadius(width,p){
 }
 
 // 연속으로 되꺾인 선을 한 외곽선으로 감싸면 안팎이 뒤집히며 중간이 빈다.
-function diarySharpTurn(a,b,c){
-  const dx=b[0]-a[0],dy=b[1]-a[1],ex=c[0]-b[0],ey=c[1]-b[1];
+function diarySharpTurn(a,b,c,sx=1,sy=1){
+  const dx=(b[0]-a[0])*sx,dy=(b[1]-a[1])*sy,ex=(c[0]-b[0])*sx,ey=(c[1]-b[1])*sy;
   const dot=dx*ex+dy*ey;
   return dot<=0||4*dot*dot<=(dx*dx+dy*dy)*(ex*ex+ey*ey);
 }
-// 중앙선을 한 번만 보정해 저장한다. 일부 지우기와 복원 때는 같은 중앙선에서 외곽선만 다시 만든다.
-function diaryFitFreehand(item){
-  const input=item.points;
-  if(input.length<3) return item;
-  // 굵기보다 짧은 한글 획의 첫 꺾임도 남기기 위해 입력 단계의 거리 필터는 끈다.
-  const line=PerfectFreehand.getStrokePoints(input,{size:0,streamline:.4,last:true});
-  // 보정점과 다음 입력이 일치하면 라이브러리가 표본을 합친다. 원래 필압과 순서를 우선한다.
-  if(line.length!==input.length) return item;
-  const points=input.map((p,i)=>{
-    if(!i||i===input.length-1||diarySharpTurn(input[i-1],p,input[i+1])) return p;
-    const [x,y]=line[i].point;
-    // 빠른 획에서 보정점이 펜촉을 과도하게 뒤따라오지 않게 한다.
-    const k=Math.min(1,1/Math.hypot(x-p[0],y-p[1]));
-    return [Math.round((p[0]+(x-p[0])*k)*100)/100,Math.round((p[1]+(y-p[1])*k)*100)/100];
-  });
-  return {...item,points};
+// 새 획은 양쪽 표본이 들어온 지점만 보정한다. 펜 끝을 늦추거나 이미 저장한 선을 다시 보정하지 않는다.
+function diaryPenBend(a,b,c,previous,sx,sy){
+  const u=Math.hypot((b[0]-a[0])*sx,(b[1]-a[1])*sy), v=Math.hypot((c[0]-b[0])*sx,(c[1]-b[1])*sy);
+  if(!u||!v) return;
+  // 한두 픽셀의 지그재그는 더 긴 구간의 방향으로 판별해 작은 ㄱ, ㅁ의 모서리를 지킨다.
+  if(diarySharpTurn(a,b,c,sx,sy) && (Math.max(u,v)>2 || !previous || diarySharpTurn(previous,b,c,sx,sy))) return;
+  const dx=((a[0]-b[0])*v+(c[0]-b[0])*u)/(u+v);
+  const dy=((a[1]-b[1])*v+(c[1]-b[1])*u)/(u+v);
+  const bend=Math.hypot(dx*sx,dy*sy);
+  if(bend<.02) return;
+  // 촘촘한 표본은 거리 가중 평균으로 떨림을 줄이고, 성긴 곡선은 양옆에 접선을 남긴다.
+  const curve=Math.min(u,v)>2 && bend>.5;
+  const k=Math.min(curve ? .2 : .5,.55/bend);
+  const mid=[Math.round((b[0]+dx*k)*100)/100,Math.round((b[1]+dy*k)*100)/100];
+  return {mid,inset:curve?2*k:0};
 }
+// 이전 버전의 perfect-freehand 획은 저장 당시의 외곽선으로 그린다.
 function diaryFilledInk(item){
   return !!item.pressures||item.engine==='perfect-freehand';
 }
@@ -417,7 +417,6 @@ function diaryFreehandPath({points,pressures,width}){
   }
   return path;
 }
-// 펜 설정에서 두 방식에 같은 표본을 넣는다. 미리보기용 입력은 저장하거나 동기화하지 않는다.
 function diaryPenSample(last){
   if(!last||last.points.length<2){
     const points=[[10,29],[17,24],[23,17],[28,10],[30,9],[30,15],[23,28],[24,31],[30,30],
@@ -425,16 +424,13 @@ function diaryPenSample(last){
       [64,28],[66,30],[72,26],[80,18],[84,21],[87,27],[94,26],[103,20],[110,19]];
     last={points,pressures:points.map((p,i)=>.52+.38*Math.sin(i*.66))};
   }
-  // 두 방식의 보정량은 실제 지면을 기준으로 계산한 뒤 같은 배율로 줄인다.
-  const teum=last.points.map((p,i,a)=>i&&i<a.length-1?diarySmoothPoint(a[i-1],p,a[i+1]):p);
-  const freehand=diaryFitFreehand(last).points;
   let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
   for(const [x,y] of last.points){
     l=Math.min(l,x); r=Math.max(r,x); t=Math.min(t,y); b=Math.max(b,y);
   }
   const k=Math.min(100/(r-l),26/(b-t),12);
   const fit=([x,y])=>[60+(x-(l+r)/2)*k,21+(y-(t+b)/2)*k];
-  return {teum:teum.map(fit),'perfect-freehand':freehand.map(fit),pressures:last.pressures};
+  return {points:last.points.map(fit),pressures:last.pressures};
 }
 
 // 두 표본 사이를 양 끝이 둥근 면으로 연결한다. 되꺾이는 구간도 겹쳐 채우므로 틈이 생기지 않는다.
@@ -532,6 +528,9 @@ function validDiaryKey(key){
   const ds=key.length===7?key+'-01':key.slice(-10);
   return todayStr(parseDS(ds))===ds && (key.length!==10 || startOfWeekDS(ds)===ds);
 }
+function validDiaryColor(color){
+  return typeof color==='string' && /^#[a-f\d]{6}$/i.test(color);
+}
 // 직접 만든 스티커는 작은 PNG만 저장한다. 백업이나 서버에서 받은 임의의 URL은 열지 않는다.
 function diaryPhotoSize(src){
   if(typeof src!=='string'||src.length>131072||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(src)) return null;
@@ -574,7 +573,7 @@ function diaryBackupRows(data,stickers){
       Object.assign(value,{emoji,x,y,size,angle});
     }else{
       const {color,width,marker,points}=item;
-      if(typeof color!=='string'||!/^#[a-f\d]{6}$/i.test(color)||!range(width,1,32)||typeof marker!=='boolean') return null;
+      if(!validDiaryColor(color)||!range(width,1,32)||typeof marker!=='boolean') return null;
       if(!Array.isArray(points)||!points.length) return null;
       let clean=points;
       for(let i=0;i<points.length;i++){
