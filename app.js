@@ -1023,7 +1023,16 @@
   const lastDiaryMode=localStorage.getItem('flowdo.diaryMode');
   let diaryMode=Object.prototype.hasOwnProperty.call(diaryModes,lastDiaryMode)?lastDiaryMode:'week';
   const diaryTools={select:'선택 및 이동',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
-  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',width:2.5,finger:false,erase:'stroke',
+  function penSetting(key,fallback,min,max){
+    const n=Number(localStorage.getItem('flowdo.diary.'+key));
+    return n>=min&&n<=max?n:fallback;
+  }
+  const palmSetting=localStorage.getItem('flowdo.diary.penOnly');
+  const tabletPen=/ipad/i.test(navigator.userAgent)||(/macintosh/i.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+  const diaryPen={tool:'select',pen:'#173864',marker:'#f8d439',finger:false,erase:'stroke',
+    width:penSetting('penWidth',2.5,1,10),markerWidth:penSetting('markerWidth',17.5,4,32),
+    engine:localStorage.getItem('flowdo.diary.engine')==='perfect-freehand'?'perfect-freehand':'teum',
+    penOnly:palmSetting===null?tabletPen:palmSetting==='1',
     pressure:localStorage.getItem('flowdo.diary.pressure')==='1'};
   const diaryArt={'deco-star':'별','deco-cafe':'커피','deco-check':'체크','deco-sun':'해','deco-tape':'테이프','deco-heart':'하트','deco-book':'책','deco-tree':'트리',
     'deco-flower':'꽃','deco-moon':'초승달','deco-cloud':'구름','deco-rainbow':'무지개',
@@ -1126,13 +1135,6 @@
       }];
       menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
     };
-    book.addEventListener('click',e=>{
-      if(diaryGesture?.kind==='pen'&&diaryGesture.item?.points){
-        e.preventDefault(); e.stopPropagation(); return;
-      }
-      if(e.target.closest('.diary-popup,.diary-ink')) return;
-      q('.diary-popup')?.remove();
-    },true);
     if(diaryMode==='month') renderDiaryMonth(q('.diary-days'));
     else if(diaryMode==='day') renderDiaryDay(book,diaryDate);
     else for(let n=0;n<7;n++) q('.diary-days').appendChild(diaryDay(addDaysDS(ws,n)));
@@ -1197,21 +1199,61 @@
         }
       };
     }
+    const isWriting=()=>['pen','marker','eraser'].includes(diaryPen.tool);
+    const penBusy=()=>diaryGesture?.kind==='pen'||performance.now()<palmUntil;
+    const broad=e=>e.width>=40||e.height>=40;
+    function resetFingers(){
+      start?.interrupt?.();
+      start?.finish?.(false);
+      start=null;
+      fingers.clear();
+      book.classList.remove('zooming');
+      cancelTouch();
+    }
+    // 손바닥이 펜보다 먼저 도구 모음에 닿은 뒤 늦게 떨어져도 버튼이 눌리지 않게 한다.
+    const held=new Map(),blocked=new WeakSet();
+    const control=e=>e.target.closest('button,label,input');
+    function reject(e){
+      if(e.cancelable) e.preventDefault();
+      e.stopPropagation();
+    }
+    book.addEventListener('pointerdown',e=>{
+      if(e.pointerType==='pen') for(const touch of held.values()) touch.ignore=true;
+      if(view.contains(e.target)) return;
+      const target=control(e);
+      if(!target) return;
+      blocked.delete(target);
+      if(!isWriting()||e.pointerType!=='touch') return;
+      const touch={target,ignore:(diaryPen.penOnly&&penBusy())||broad(e)};
+      held.set(e.pointerId,touch);
+      if(touch.ignore) reject(e);
+    },true);
+    for(const type of ['pointermove','pointerup','pointercancel','lostpointercapture']) book.addEventListener(type,e=>{
+      const touch=held.get(e.pointerId);
+      if(!touch) return;
+      if(broad(e)) touch.ignore=true;
+      if(type!=='pointermove') held.delete(e.pointerId);
+      if(touch.ignore){
+        if(type==='pointerup') blocked.add(touch.target);
+        reject(e);
+      }
+    },true);
+    book.addEventListener('click',e=>{
+      if((e.detail!==0&&blocked.delete(control(e))) || (diaryGesture?.kind==='pen'&&isWriting())){
+        reject(e); return;
+      }
+      if(e.target.closest('.diary-popup,.diary-ink')) return;
+      q('.diary-popup')?.remove();
+    },true);
     view.addEventListener('pointerdown',e=>{
-      const writing=['pen','marker','eraser'].includes(diaryPen.tool);
+      const writing=isWriting();
       if(e.pointerType==='pen' && (writing||e.button===5) && (e.button===0||e.button===5)){
         // 손바닥이 펜보다 먼저 닿았어도 펜에 우선권을 준다. 남은 접촉은 다시 세지 않는다.
-        start?.interrupt?.();
-        start?.finish?.(false);
-        start=null;
-        fingers.clear();
-        book.classList.remove('zooming');
-        cancelTouch();
+        resetFingers();
         return;
       }
-      if(e.pointerType==='touch' && writing && (diaryGesture?.kind==='pen' ||
-        performance.now()<palmUntil || Math.max(e.width,e.height)>=40)){
-        e.preventDefault(); e.stopPropagation(); return;
+      if(e.pointerType==='touch' && writing && (diaryPen.penOnly||penBusy()||broad(e))){
+        reject(e); return;
       }
       if(e.pointerType!=='touch'||book.classList.contains('zooming')||(diaryGesture&&diaryGesture.kind!=='touch')) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
@@ -1224,14 +1266,18 @@
     },true);
     view.addEventListener('pointermove',e=>{
       if(!fingers.has(e.pointerId)) return;
+      // 접촉 면적이 뒤늦게 커지면 이미 시작한 손가락 획과 지우개도 취소한다.
+      if(isWriting() && (diaryPen.penOnly||broad(e))){
+        resetFingers(); reject(e); return;
+      }
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
       if(!start||fingers.size!==2) return;
       start.move(diaryFingerPair(...fingers.values()));
       e.preventDefault();
     },true);
     function end(e){
-      if(e.pointerType==='pen' && diaryGesture?.pointer===e.pointerId && diaryGesture.item?.points)
-        palmUntil=performance.now()+240;
+      if(e.pointerType==='pen' && diaryGesture?.pointer===e.pointerId && isWriting())
+        palmUntil=performance.now()+(diaryPen.penOnly?360:240);
       if(!fingers.delete(e.pointerId)) return;
       start?.finish?.(e.type==='pointerup');
       start=null;
@@ -1242,7 +1288,7 @@
     for(const type of ['touchstart','touchmove']) view.addEventListener(type,e=>{
       if(e.touches.length>1 && e.cancelable) e.preventDefault();
     },{passive:false});
-    return {scrollExtent,allowTouch(){palmUntil=0;}};
+    return {scrollExtent,allowTouch(){palmUntil=0;resetFingers();}};
   }
 
   function diaryItems(ds){
@@ -1998,7 +2044,7 @@
         ctx.strokeStyle=item.color; ctx.lineWidth=item.width;
         ctx.lineCap='round'; ctx.lineJoin='round'; ctx.globalAlpha=item.marker ? .45 : 1;
         const path=new Path2D(diaryInkPath(item));
-        if(item.pressures){ ctx.fillStyle=item.color; ctx.fill(path); }
+        if(diaryFilledInk(item)){ ctx.fillStyle=item.color; ctx.fill(path); }
         else ctx.stroke(path);
       }else{
         ctx.translate(item.x*sx,item.y*sy);
@@ -2064,10 +2110,11 @@
 
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
-      <p>펜이나 형광펜으로 쓸 때는 펜 입력이 우선합니다. 손바닥이 닿아도 글씨를 쓸 수 있도록 손가락 필기는 기본으로 꺼져 있습니다.</p>
-      <p>펜을 한 번 더 누르면 굵기와 손가락 필기를 설정할 수 있습니다. 필압을 지원하는 펜은 ‘펜 필압에 따라 굵기 조절’을 켜면 힘을 줄수록 선이 굵어집니다.</p>
+      <p>펜을 한 번 더 눌러 방금 쓴 획을 두 방식으로 비교하세요. ‘기존 펜’과 ‘perfect-freehand’ 중 하나를 고르면 다음 획부터 적용됩니다.</p>
+      <p>펜과 형광펜의 굵기는 각각 슬라이더로 조절합니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
+      <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
-      <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 두 모드 모두 손가락으로 지울 수 있습니다.</p>
+      <p>지우개에서 ‘획 지우기’를 고르면 닿은 획이나 스티커가 지워집니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
       <p>선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
@@ -2085,7 +2132,7 @@
     const buttons=[...book.querySelectorAll('[data-tool]')];
     const status=el('<button class="diary-retry">필기 저장 다시 시도</button>');
     book.appendChild(status);
-    let pendingSticker='', selected='', marker=diaryPen.tool==='marker';
+    let pendingSticker='', selected='', marker=diaryPen.tool==='marker', lastPen=null;
     if(diaryPen.tool==='sticker') diaryPen.tool='select';
     const page=unsavedInk.get(key) || (diaryPage?.key===key && diaryPage.ready ? diaryPage :
       {key,items:new Map(),gone:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
@@ -2114,8 +2161,9 @@
       sheets.forEach(sheet=>diaryResize.observe(sheet));
     }
     function strokeStyle(node,item){
-      node.setAttribute('fill',item.pressures?item.color:'none');
-      node.setAttribute('stroke',item.pressures?'none':item.color);
+      const filled=diaryFilledInk(item);
+      node.setAttribute('fill',filled?item.color:'none');
+      node.setAttribute('stroke',filled?'none':item.color);
       node.setAttribute('stroke-width',item.width);
       node.setAttribute('stroke-linecap','round');
       node.setAttribute('stroke-linejoin','round');
@@ -2159,6 +2207,7 @@
     }
     function renderTools(){
       book.dataset.tool=diaryPen.tool;
+      book.classList.toggle('pen-only',diaryPen.penOnly);
       for(const b of buttons){
         const t=b.dataset.tool;
         if(['select','pen','marker','eraser','sticker'].includes(t)) b.setAttribute('aria-pressed',String(t===diaryPen.tool));
@@ -2237,26 +2286,79 @@
     }
     function showPalette(){
       const colors=marker?['#f8d439','#ef9384','#89c9aa','#88bbef','#bd99ed']:['#173864','#264dbe','#37785a','#ad483c','#805183'];
+      const tool=marker?'marker':'pen', widthKey=marker?'markerWidth':'width';
+      const sample=marker?null:diaryPenSample(lastPen);
       const popup=diaryPopup(`<div class="diary-colors">${colors.map((c,i)=>`<button aria-label="${(marker?['노랑','주황','초록','파랑','보라']:['남색','파랑','초록','적갈색','보라'])[i]}" data-color="${c}"><i style="background:${c}"></i></button>`).join('')}</div>
-        <div class="diary-widths">${[1.5,2.5,4.5].map((w,i)=>`<button data-width="${w}" aria-label="${['가늘게','보통','굵게'][i]}"><i style="height:${w}px"></i></button>`).join('')}</div>
+        ${marker?'<div class="diary-marker-preview"><i></i></div>':`<div class="diary-pen-heading">필기 방식<small>${lastPen?.points.length>1?'방금 쓴 획 비교':'예시 획 비교'}</small></div>
+        <div class="diary-engines" role="group" aria-label="필기 방식">
+          ${['teum','perfect-freehand'].map(engine=>`<button data-engine="${engine}"><svg viewBox="0 0 120 42" aria-hidden="true"><path/></svg>${engine==='teum'?'기존 펜':engine}</button>`).join('')}
+        </div>`}
+        <label class="diary-width">${marker?'형광펜':'펜'} 굵기<input data-width type="range" min="${marker?4:1}" max="${marker?32:10}" step="${marker ? .5 : .1}" value="${diaryPen[widthKey]}" aria-label="${marker?'형광펜':'펜'} 굵기"><output></output></label>
         <label><input type="checkbox" data-finger ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>
-        ${marker?'':`<label><input type="checkbox" data-pressure ${diaryPen.pressure?'checked':''}> 펜 필압에 따라 굵기 조절</label>`}`,'diary-palette');
-      const tool=marker?'marker':'pen';
-      const update=()=>{
-        popup.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color===diaryPen[tool] || +b.dataset.width===diaryPen.width)));
+        ${marker?'':`<label><input type="checkbox" data-pressure ${diaryPen.pressure?'checked':''}> 펜 필압에 따라 굵기 조절</label>`}
+        ${palmOption()}`,'diary-palette diary-pen-options');
+      const slider=popup.querySelector('[data-width]');
+      function preview(){
+        const width=diaryPen[widthKey];
+        popup.querySelector('output').textContent=width.toFixed(1);
+        if(marker){
+          const line=popup.querySelector('.diary-marker-preview i');
+          line.style.height=width+'px'; line.style.background=diaryPen.marker;
+          return;
+        }
+        for(const b of popup.querySelectorAll('[data-engine]')){
+          const engine=b.dataset.engine, path=b.querySelector('path');
+          b.setAttribute('aria-pressed',String(engine===diaryPen.engine));
+          const item={linear:true,width,color:diaryPen.pen,points:sample[engine],pressures:diaryPen.pressure?sample.pressures:null};
+          if(engine==='perfect-freehand') item.engine=engine;
+          strokeStyle(path,item);
+          path.setAttribute('d',diaryInkPath(item));
+        }
+      }
+      function update(){
+        for(const b of popup.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed',String(b.dataset.color===diaryPen[tool]));
         setTool(tool);
-      };
-      popup.querySelectorAll('button').forEach(b=>b.onclick=()=>{
-        if(b.dataset.color) diaryPen[tool]=b.dataset.color;
-        else diaryPen.width=+b.dataset.width;
-        update();
+        preview();
+      }
+      popup.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{diaryPen[tool]=b.dataset.color;update();});
+      popup.querySelectorAll('[data-engine]').forEach(b=>b.onclick=()=>{
+        diaryPen.engine=b.dataset.engine;
+        localStorage.setItem('flowdo.diary.engine',diaryPen.engine);
+        preview();
       });
-      popup.querySelector('[data-finger]').onchange=e=>{diaryPen.finger=e.target.checked;};
+      slider.oninput=slider.onchange=()=>{
+        diaryPen[widthKey]=slider.valueAsNumber;
+        preview();
+        localStorage.setItem(marker?'flowdo.diary.markerWidth':'flowdo.diary.penWidth',slider.value);
+      };
+      bindPalmOption(popup);
       if(!marker) popup.querySelector('[data-pressure]').onchange=e=>{
         diaryPen.pressure=e.target.checked;
         localStorage.setItem('flowdo.diary.pressure',diaryPen.pressure?'1':'0');
+        preview();
       };
       update();
+    }
+    function palmOption(){
+      return `<label class="diary-palm"><input type="checkbox" data-pen-only ${diaryPen.penOnly?'checked':''}> 펜 전용</label>
+        <small>켜면 필기와 지우기 중 손 터치를 차단합니다. 두 손가락 확대는 선택 도구에서 사용하세요.</small>`;
+    }
+    function bindPalmOption(popup){
+      const lock=popup.querySelector('[data-pen-only]'), finger=popup.querySelector('[data-finger]');
+      const update=()=>{
+        diaryPen.penOnly=lock.checked;
+        if(lock.checked) diaryPen.finger=false;
+        if(finger) finger.checked=diaryPen.finger;
+        localStorage.setItem('flowdo.diary.penOnly',lock.checked?'1':'0');
+        allowTouch();
+        renderTools();
+      };
+      lock.onchange=update;
+      if(finger) finger.onchange=()=>{
+        diaryPen.finger=finger.checked;
+        if(finger.checked) lock.checked=false;
+        update();
+      };
     }
     function showSticker(id,kind){
       selected=id; nodes.get(id)?.classList.add('chosen');
@@ -2331,7 +2433,8 @@
       }else if(t==='color') showPalette();
       else if(t==='eraser'){
         setTool(t);
-        const popup=diaryPopup(`<button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button>`,'diary-palette diary-eraser');
+        const popup=diaryPopup(`<div class="diary-erase-modes"><button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button></div>${palmOption()}`,'diary-palette diary-eraser');
+        bindPalmOption(popup);
         popup.querySelectorAll('button').forEach(btn=>{
           btn.setAttribute('aria-pressed',String(btn.dataset.erase===diaryPen.erase));
           btn.onclick=()=>{ diaryPen.erase=btn.dataset.erase; renderTools(); popup.remove(); };
@@ -2402,7 +2505,11 @@
         paint(g.item);
         return;
       }
-      g.item={id,side,points:[point],linear:true,width:diaryPen.width*(marker?7:1),color:diaryPen[tool],marker,at};
+      g.item={id,side,points:[point],linear:true,width:marker?diaryPen.markerWidth:diaryPen.width,color:diaryPen[tool],marker,at};
+      if(!marker){
+        if(diaryPen.engine==='perfect-freehand') g.item.engine=diaryPen.engine;
+        g.raw=[point];
+      }
       if(g.kind==='pen'&&!marker&&diaryPen.pressure) g.item.pressures=[penPressure(e)];
       g.interrupt=()=>{ if(current()&&diaryGesture===g) finishGesture(g,false); };
       g.draft=document.createElementNS(svgNS,'g');
@@ -2420,7 +2527,8 @@
       const {points,pressures}=g.item, i=points.length-1, last=points[i];
       const p=diaryPoint(g.rect,e.clientX,e.clientY);
       if(p[0]===last[0]&&p[1]===last[1]) return;
-      if(i) points[i]=diarySmoothPoint(g.previous,last,p);
+      if(i&&!g.item.engine) points[i]=diarySmoothPoint(g.previous,last,p);
+      g.raw?.push(p);
       g.previous=last;
       points.push(p);
       if(pressures) pressures.push(penPressure(e,pressures[i]));
@@ -2455,13 +2563,21 @@
           g.draft.appendChild(g.tail);
         }
         const freeze=points.length>g.offset+65;
-        const end=freeze?g.offset+65:points.length;
-        const part={...g.item,points:points.slice(g.offset,end),pressures:pressures?.slice(g.offset,end)};
+        const end=freeze?g.offset+65+(g.item.engine?1:0):points.length;
+        // 보정에 앞선 표본이 필요한 구간은 이전 표본도 읽어 경계에서 펜이 튀지 않게 한다.
+        const from=g.item.engine?Math.max(0,g.offset-10):g.offset;
+        let part={...g.item,points:points.slice(from,end),pressures:pressures?.slice(from,end)};
         if(!freeze&&g.predicted){
           part.points.push(g.predicted);
           if(part.pressures) part.pressures.push(pressures[pressures.length-1]);
           g.predicted=null;
           scheduleDraft(g);
+        }
+        if(g.item.engine){
+          part=diaryFitFreehand(part);
+          const trim=freeze?-1:undefined;
+          part.points=part.points.slice(g.offset-from,trim);
+          if(part.pressures) part.pressures=part.pressures.slice(g.offset-from,trim);
         }
         g.tail.setAttribute('d',diaryInkPath(part));
         if(!freeze) break;
@@ -2641,7 +2757,10 @@
         if(g.frame!=null) cancelAnimationFrame(g.frame);
         g.draft.remove();
         // 포인터 취소 시 실제 펜으로 그린 부분만 살린다. 취소된 터치나 점은 손바닥 자국일 수 있다.
-        if(done||(g.kind==='pen'&&g.item.points.length>1)) commit([{id:g.id,after:g.item}]);
+        if(done||(g.kind==='pen'&&g.item.points.length>1)){
+          if(g.raw) lastPen={points:g.raw,pressures:g.item.pressures};
+          commit([{id:g.id,after:g.item.engine?diaryFitFreehand(g.item):g.item}]);
+        }
         return;
       }
       if(!done){ selected=''; refresh(); return; }

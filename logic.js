@@ -371,9 +371,81 @@ function diarySmoothPoint(a,b,c){
 function diaryPressureRadius(width,p){
   return width*(.55+.9*p)/2;
 }
+
+// 연속으로 되꺾인 선을 한 외곽선으로 감싸면 안팎이 뒤집히며 중간이 빈다.
+function diarySharpTurn(a,b,c){
+  const dx=b[0]-a[0],dy=b[1]-a[1],ex=c[0]-b[0],ey=c[1]-b[1];
+  const dot=dx*ex+dy*ey;
+  return dot<=0||4*dot*dot<=(dx*dx+dy*dy)*(ex*ex+ey*ey);
+}
+// 중앙선을 한 번만 보정해 저장한다. 일부 지우기와 복원 때는 같은 중앙선에서 외곽선만 다시 만든다.
+function diaryFitFreehand(item){
+  const input=item.points;
+  if(input.length<3) return item;
+  // 굵기보다 짧은 한글 획의 첫 꺾임도 남기기 위해 입력 단계의 거리 필터는 끈다.
+  const line=PerfectFreehand.getStrokePoints(input,{size:0,streamline:.4,last:true});
+  // 보정점과 다음 입력이 일치하면 라이브러리가 표본을 합친다. 원래 필압과 순서를 우선한다.
+  if(line.length!==input.length) return item;
+  const points=input.map((p,i)=>{
+    if(!i||i===input.length-1||diarySharpTurn(input[i-1],p,input[i+1])) return p;
+    const [x,y]=line[i].point;
+    // 빠른 획에서 보정점이 펜촉을 과도하게 뒤따라오지 않게 한다.
+    const k=Math.min(1,1/Math.hypot(x-p[0],y-p[1]));
+    return [Math.round((p[0]+(x-p[0])*k)*100)/100,Math.round((p[1]+(y-p[1])*k)*100)/100];
+  });
+  return {...item,points};
+}
+function diaryFilledInk(item){
+  return !!item.pressures||item.engine==='perfect-freehand';
+}
+function diaryFreehandPath({points,pressures,width}){
+  // 짧은 선분도 외곽선 계산에서 빠지지 않도록 좌표와 펜 굵기를 같은 배율로 변환한다.
+  const scale=32;
+  const input=points.map(([x,y],i)=>[x*scale,y*scale,pressures?.[i]??.5]);
+  const opts={size:width*scale,thinning:pressures ? .45 : 0,smoothing:.32,simulatePressure:false,last:true};
+  const n=v=>Math.round(v*100/scale)/100;
+  let path='',start=0;
+  for(let i=1;i<input.length;i++){
+    if(i<input.length-1&&!diarySharpTurn(points[i-1],points[i],points[i+1])) continue;
+    const section=input.slice(start,i+1);
+    // 두 점일 때 라이브러리가 중간 표본을 만들며 필압을 버리는 것을 방지한다.
+    if(section.length===2) section.splice(1,0,section[0].map((v,k)=>(v+section[1][k])/2));
+    const line=PerfectFreehand.getStrokePoints(section,{size:0,streamline:0,last:true});
+    const outline=PerfectFreehand.getStrokeOutlinePoints(line,opts);
+    path+='M'+outline.map(([x,y])=>n(x)+','+n(y)).join('L')+'Z';
+    start=i;
+  }
+  return path;
+}
+// 펜 설정에서 두 방식에 같은 표본을 넣는다. 미리보기용 입력은 저장하거나 동기화하지 않는다.
+function diaryPenSample(last){
+  if(!last||last.points.length<2){
+    const points=[[10,29],[17,24],[23,17],[28,10],[30,9],[30,15],[23,28],[24,31],[30,30],
+      [40,22],[47,13],[51,8],[52,11],[49,20],[45,25],[48,26],[56,20],[62,19],[65,22],
+      [64,28],[66,30],[72,26],[80,18],[84,21],[87,27],[94,26],[103,20],[110,19]];
+    last={points,pressures:points.map((p,i)=>.52+.38*Math.sin(i*.66))};
+  }
+  // 두 방식의 보정량은 실제 지면을 기준으로 계산한 뒤 같은 배율로 줄인다.
+  const teum=last.points.map((p,i,a)=>i&&i<a.length-1?diarySmoothPoint(a[i-1],p,a[i+1]):p);
+  const freehand=diaryFitFreehand(last).points;
+  let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
+  for(const [x,y] of last.points){
+    l=Math.min(l,x); r=Math.max(r,x); t=Math.min(t,y); b=Math.max(b,y);
+  }
+  const k=Math.min(100/(r-l),26/(b-t),12);
+  const fit=([x,y])=>[60+(x-(l+r)/2)*k,21+(y-(t+b)/2)*k];
+  return {teum:teum.map(fit),'perfect-freehand':freehand.map(fit),pressures:last.pressures};
+}
+
 // 두 표본 사이를 양 끝이 둥근 면으로 연결한다. 되꺾이는 구간도 겹쳐 채우므로 틈이 생기지 않는다.
 function diaryInkPath(item){
   const {points,pressures,width}=item;
+  if(item.engine==='perfect-freehand'){
+    if(points.length>1) return diaryFreehandPath(item);
+    // 한 번 찍은 점은 정확히 펜촉 위치에 그린다.
+    const [x,y]=points[0], r=diaryPressureRadius(width,pressures?.[0]??.5);
+    return `M${x-r},${y}a${r},${r} 0 1 0 ${2*r},0a${r},${r} 0 1 0 ${-2*r},0Z`;
+  }
   if(!pressures) return diaryPath(points,item.linear);
   const n=x=>Math.round(x*1000)/1000;
   let path='', [x,y]=points[0], r=n(diaryPressureRadius(width,pressures[0]));
@@ -516,6 +588,7 @@ function diaryBackupRows(data,stickers){
       }
       Object.assign(value,{color,width,marker,points:clean});
       if(item.linear===true) value.linear=true;
+      if(item.engine==='perfect-freehand'&&value.linear&&!marker) value.engine=item.engine;
       if(item.pressures!==undefined){
         const ps=item.pressures;
         if(marker||!value.linear||!Array.isArray(ps)||ps.length!==points.length||!ps.every(p=>range(p,0,1))) return null;

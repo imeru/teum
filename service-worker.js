@@ -1,7 +1,7 @@
 /* 틈(TEUM) service worker — 오프라인 캐시 */
-const CACHE = 'teum-v102';
+const CACHE = 'teum-v103';
 const ASSETS = ['./','./index.html','./privacy.html','./app.js','./constants.js','./helpers.js','./logic.js','./supabase.js','./styles.css','./manifest.json',
-  './vendor/quill.js','./vendor/quill.snow.css','./vendor/PretendardVariable.woff2',
+  './vendor/quill.js','./vendor/quill.snow.css','./vendor/PretendardVariable.woff2','./vendor/perfect-freehand.js',
   './icons/icon-192.png','./icons/icon-512.png','./icons/logo-symbol-tight.svg',
   './icons/teum-logo-horizontal.svg'];
 
