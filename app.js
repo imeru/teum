@@ -4351,6 +4351,8 @@
     box.appendChild(settingsHolidayCard());
     box.appendChild(settingsDataCard());
     box.appendChild(settingsBackupCard());
+    const version=$('meta[name="application-version"]')?.content;
+    if(version) box.appendChild(el(`<div id="appVersion" class="note">틈 앱 버전 ${esc(version)}</div>`));
     content.appendChild(box);
     inkStatus();
   }

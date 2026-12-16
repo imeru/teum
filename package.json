@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs",
+    "pages": "node scripts/pages.cjs"
   },
   "devDependencies": {
     "jsdom": "^24.0.0"

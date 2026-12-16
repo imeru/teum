@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import siteFiles from '../scripts/pages.cjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(DIR, '..');
@@ -20,7 +21,7 @@ const plusDays = n => fmt(new Date(today.getFullYear(), today.getMonth(), today.
 
 // 앱 부팅 헬퍼. opts.notify=true면 Notification/serviceWorker 스텁 주입(발송 기록).
 function boot(state, opts = {}) {
-  const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://imeru.github.io/teum/' });
+  const dom = new JSDOM(opts.html || HTML, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://imeru.github.io/teum/' });
   const { window } = dom;
   if(opts.ipad) Object.defineProperties(window.navigator,{
     userAgent:{value:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15'},
@@ -3045,6 +3046,33 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('앱 버전과 배포 캐시 분리');
+  const files=siteFiles();
+  const read=file=>fs.readFileSync(path.join(ROOT,file));
+  const pkg=JSON.parse(read('package.json'));
+  const changed=(name,data)=>siteFiles(file=>file===name?data:read(file));
+  const cache=site=>site.get('service-worker.js').match(/const CACHE = '([^']+)'/)[1];
+  const first=cache(files);
+  const app=boot(baseState(),{html:files.get('index.html')});
+  app.$('.nav[data-view=settings]').click();
+  ck('설정에서 배포한 제품 버전만 표시',app.$('#appVersion')?.textContent==='틈 앱 버전 '+pkg.version && !app.getErr());
+  app.window.close();
+  ck('같은 파일의 재배포는 같은 캐시 사용',/^teum-assets-[a-f0-9]{16}$/.test(first) && cache(siteFiles())===first);
+  ck('문서와 테스트, 배포 도구는 앱 캐시와 분리',!files.has('tests/run.mjs') && !files.has('package.json') &&
+    cache(changed('README.md','설명 수정'))===first && cache(changed('package.json',JSON.stringify({...pkg,description:'편집'})))===first);
+  ck('모든 오프라인 파일과 워커 변경은 버전 숫자를 건드리지 않고 캐시 갱신',
+    ['app.js','logic.js','styles.css','index.html','vendor/perfect-freehand.js','icons/icon-192.png','service-worker.js'].every(file=>{
+      const edited=changed(file,Buffer.concat([read(file),Buffer.from('\n')]));
+      return cache(edited)!==first && edited.get('index.html').includes('content="'+pkg.version+'"');
+    }));
+  const release=changed('package.json',JSON.stringify({...pkg,version:'8.2.1'}));
+  ck('제품 버전만 올려도 설정과 캐시 갱신',release.get('index.html').includes('name="application-version" content="8.2.1"') && cache(release)!==first);
+  let failed=false;
+  try{changed('package.json','{"version":"v103"}');}catch{failed=true;}
+  ck('캐시 번호를 앱 버전으로 잘못 입력하면 배포 중단',failed);
+}
+
+{
   section('다이어리 배포와 서비스 워커 캐시 갱신');
   const scope='https://imeru.github.io/teum/', handlers={}, deleted=[];
   let installed=[], current, claimed=false, activated=false, fail=false, lookup;
@@ -3059,11 +3087,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       current=key;
       return {async addAll(requests){if(fail) throw Error('연결 끊김');installed=requests;}};
     },
-    async keys(){return ['teum-v21',current,'other-app'];},
+    async keys(){return ['teum-v21','teum-v103','teum-assets-0000000000000000',current,'other-app','teum-backup'];},
     async delete(key){deleted.push(key);},
     async match(request,options){lookup=options.cacheName;return '캐시 응답';}
   };
-  const source=fs.readFileSync(path.join(ROOT,'service-worker.js'),'utf8');
+  const site=siteFiles(),source=site.get('service-worker.js');
   new Function('self','caches',source)(worker,cacheStorage);
   const run=type=>new Promise((resolve,reject)=>handlers[type]({waitUntil:promise=>promise.then(resolve,reject)}));
   fail=true;
@@ -3073,8 +3101,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await run('install');
   ck('이전 버전 HTTP 캐시를 재사용하지 않고 앱 파일 전체 갱신',activated && installed.length>0 && installed.every(r=>r.cache==='reload' && r.url.startsWith(scope)));
   ck('첫 페이지와 다이어리 스크립트, 폰트를 오프라인으로 설치',['','index.html','logic.js','app.js','styles.css','vendor/PretendardVariable.woff2'].every(p=>installed.some(r=>r.url===scope+p)));
+  ck('캐시 대상 전체가 실제 배포본에 포함',installed.every(r=>site.has(r.url.slice(scope.length)||'index.html')));
   await run('activate');
-  ck('현재 캐시와 다른 앱의 캐시는 유지',claimed && deleted.join(',')==='teum-v21');
+  ck('숫자 캐시와 이전 해시는 삭제하고 현재 캐시와 다른 앱의 캐시는 유지',claimed &&
+    deleted.join(',')==='teum-v21,teum-v103,teum-assets-0000000000000000');
   const request=(url,method='GET')=>{
     let response;
     handlers.fetch({request:new Request(url,{method}),respondWith:r=>{response=r;}});

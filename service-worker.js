@@ -1,5 +1,6 @@
 /* 틈(TEUM) service worker — 오프라인 캐시 */
-const CACHE = 'teum-v103';
+// 배포본에서만 앱 파일의 내용으로 계산한 이름을 넣는다. 제품 버전과 독립적이다.
+const CACHE = 'teum-local';
 const ASSETS = ['./','./index.html','./privacy.html','./app.js','./constants.js','./helpers.js','./logic.js','./supabase.js','./styles.css','./manifest.json',
   './vendor/quill.js','./vendor/quill.snow.css','./vendor/PretendardVariable.woff2','./vendor/perfect-freehand.js',
   './icons/icon-192.png','./icons/icon-512.png','./icons/logo-symbol-tight.svg',
@@ -12,7 +13,8 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys =>
-    Promise.all(keys.filter(k => /^teum-v\d+$/.test(k) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+    Promise.all(keys.filter(k => /^teum-(?:v\d+|local|assets-[a-f0-9]{16})$/.test(k) && k !== CACHE)
+      .map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);

@@ -39,7 +39,7 @@
 ## 완료의 정의 (모든 코드 변경은 이 체크를 통과해야 끝난 것)
 1. `node --check app.js logic.js helpers.js constants.js service-worker.js` 통과.
 2. `npm test` 전부 통과(수백 개, 실행 결과의 N/N passed가 기준). **새 동작에는 테스트를 추가**하고, 기존 테스트를 약화시키지 않는다.
-3. **사용자에게 보이는 변경이면 `service-worker.js`의 `CACHE = 'teum-vNN'`을 +1.** 안 올리면 배포해도 기존 사용자에게 반영되지 않는다.
+3. **일반 배포에서 앱 버전이나 캐시 번호를 수동으로 올리지 않는다.** 앱 버전은 `package.json`의 `version`을 기준으로 정식 릴리스 때만 변경한다. 새 정적 파일은 `service-worker.js`의 `ASSETS`에 추가한다. `npm run pages`가 배포본에 앱 버전과 파일 내용 기반의 캐시 이름을 넣는다. 캐시 이름을 제품 버전으로 안내하지 않는다.
 4. 커밋 접두사 `feat: fix: refactor: docs: test: style: chore:` + 본문에 무엇을·왜. push 후 **GitHub Actions CI가 green인 것까지 확인**해야 완료다(`gh run list`).
 5. 테스트는 결정적이어야 한다: 시각·시간대 의존 금지(CI는 UTC, 로컬은 KST에서 모두 통과), `Date.now()` 기반 기본값이 끼어드는 UI는 상태를 명시해 고정한다.
 
@@ -51,7 +51,7 @@
 - `helpers.js` 범용 헬퍼: `$, el, esc, pad, todayStr, parseDS, addDaysDS, addMonthsDS, fmtDue, isDone, hhmmToMin` 등.
 - `constants.js` `PROJECT_COLORS, DOW, KR_HOLIDAYS(연도별)·KR_HOLIDAYS_FIXED·KR_HOLIDAY_NAMES, CAL_END/SNAP_MIN/PX_PER_MIN, MEMO_COLORS`.
 - `supabase.js` supabase-js UMD 번들(CDN 대신 로컬). `vendor/` Quill 에디터 번들.
-- `service-worker.js` 오프라인 캐시(cache-first, 같은 출처만). `manifest.json`, `icons/` PWA.
+- `service-worker.js` 오프라인 캐시(cache-first, 같은 출처만). `scripts/pages.cjs`가 GitHub Pages 배포 파일을 `_site/`에 준비한다. 생성물은 커밋하지 않는다. 배포와 릴리스 기준은 `README.md` 참고.
 - `privacy.html` 개인정보처리방침.
 - `tests/run.mjs` 헤드리스 테스트(jsdom). `.github/workflows/ci.yml` push마다 문법 검사+전체 테스트.
 - `docs/` 제품 설계 문서 세트(최상단 참조). `README.md` 배포·Supabase·Google 로그인 설정(RLS SQL 포함).
