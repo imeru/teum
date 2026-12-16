@@ -2092,7 +2092,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const original=paths()[0];
   $('[data-tool=eraser]').click();
   ck('두 지우개 모드와 필기 한 번에 지우기 표시',$('#diaryClearLabel').textContent==='필기 한 번에 지우기' &&
-    $$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기/왼쪽 페이지/오른쪽 페이지/전체');
+    $$('.diary-eraser button').map(b=>b.textContent).join('/')==='완료/획 지우기/일부 지우기/왼쪽 페이지/오른쪽 페이지/전체');
   $('.diary-eraser [data-erase=part]').click();
   pointer('down',300,150); pointer('up',300,150);
   const split=paths();
@@ -2221,6 +2221,74 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     ink().join()==='M100,200L278.75,200,M321.25,200L500,200');
   tool('undo');
   ck('지우개 크기 변경 후에도 원본 복원',ink()[0]===original && !getErr());
+  w.close();
+}
+
+{
+  section('다이어리 필기 도구 위치');
+  for(const [ipad,toolsTop,top] of [[true,undefined,true],[false,undefined,false],[true,'0',false],[false,'1',true]]){
+    const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad,penSettings:toolsTop==null?{}:{toolsTop}});
+    const label=(ipad?'iPad':'데스크톱')+(toolsTop==null?' 기본 위치':' 저장 위치');
+    $('button[data-tool=pen]').click();
+    $('.diary-zoom-in').click();
+    $('#diaryMore').click();
+    ck(label,!!$('.diary.tools-top')===top && $('#diaryMoveTools').textContent.includes(top?'아래로':'위로'));
+    $('#diaryMoveTools').click();
+    ck(label+' 전환 후 선택 도구와 확대 유지',!!$('.diary.tools-top')!==top && $('.diary.writing').dataset.tool==='pen' &&
+      $('.diary-zoom-reset').textContent==='125%' && w.localStorage.getItem('flowdo.diary.toolsTop')===(top?'0':'1') && !getErr());
+    w.close();
+  }
+}
+
+{
+  section('확대 필기의 좌표 정밀도');
+  const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+  for(let i=0;i<8;i++) $('.diary-zoom-in').click();
+  const layer=$('.diary-ink'),spread=$('.diary-spread');
+  ck('필기 레이어는 텍스트 배율 변환 밖에서 300% 크기로 표시',!layer.closest('.diary-paper') &&
+    !spread.style.transform && spread.style.getPropertyValue('--diary-scale')==='3');
+  layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724*3,912*3);
+  $('button[data-tool=pen]').click();
+  for(const [type,x] of [['down',301],['up',335]]){
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,clientX:x,clientY:601});
+    Object.defineProperties(e,{pointerId:{value:3},pointerType:{value:'pen'}});
+    layer.dispatchEvent(e);
+  }
+  const key=w.startOfWeekDS(todayDS);
+  const [value]=JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+key)||'[]');
+  ck('펜의 시작과 끝 좌표를 소수 둘째 자리까지 보관',JSON.stringify(value?.points)==='[[100.33,200.33],[111.67,200.33]]');
+  $('.diary-zoom-reset').click();
+  const rows=w.diaryBackupRows({format:'teum.diary.ink.v1',rows:[{key,value}]},[]);
+  ck('100% 복원 후 화면과 백업의 펜 좌표 일치',rows && w.diaryInkPath(rows[0].value)===$('.diary-ink path').getAttribute('d') && !getErr());
+  w.close();
+}
+
+{
+  section('필기 도구 설정 닫기');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+  const tool=t=>$('button[data-tool='+t+']').click();
+  for(const t of ['pen','marker','color','eraser','sticker']){
+    if(t==='pen'||t==='marker') tool(t);
+    tool(t);
+    const active=$('.diary').dataset.tool;
+    ck(t+' 설정창에 완료 버튼 표시',$('.diary-popup .diary-tool-done')?.textContent==='완료' && w.syncBusy());
+    tool(t);
+    ck(t+' 다시 누르면 창만 닫힘',!$('.diary-popup') && $('.diary').dataset.tool===active && !w.syncBusy());
+    tool(t);
+    $('.diary-popup .diary-tool-done').click();
+    ck(t+' 완료해도 도구 유지',!$('.diary-popup') && $('.diary').dataset.tool===active && !w.syncBusy());
+  }
+  tool('pen'); tool('pen');
+  $('[data-color="#37785a"]').click();
+  $('.diary-tool-done').click();
+  ck('완료 후 설정과 펜 전용 모드 유지, 불필요한 획 없음',w.localStorage.getItem('flowdo.diary.penColor')==='#37785a' &&
+    $('.diary.writing.pen-only') && $('[data-tool=undo]').disabled);
+  tool('pen'); tool('eraser');
+  ck('다른 도구를 누르면 새 창만 표시',$$('.diary-popup').length===1 && $('.diary-eraser'));
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape'}));
+  ck('Esc로 닫고 선택 도구로 돌아갈 수 있음',!$('.diary-popup') && $('.diary').dataset.tool==='eraser');
+  tool('select');
+  ck('선택으로 돌아오면 편집 허용',!$('#diaryNote').closest('[inert]') && !getErr());
   w.close();
 }
 

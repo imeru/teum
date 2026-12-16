@@ -328,8 +328,8 @@ function diaryPdfBytes(pages,width=2896,height=2048){
 }
 
 // 필기는 양쪽 지면 각각의 고정 좌표로 보관한다. 회전 후에도 같은 요일에 그린다.
-function diaryPoint(rect,x,y){
-  const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*10)/10;
+function diaryPoint(rect,x,y,units=10){
+  const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*units)/units;
   return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
 }
 // 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.

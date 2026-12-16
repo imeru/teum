@@ -1089,7 +1089,7 @@
       clearDiarySelection();
     }
     // SVG 아래의 글자와 입력란만 잠가 펜 이벤트와 도구 조작은 그대로 둔다.
-    for(const node of book.querySelectorAll('.diary-sheet > :not(.diary-ink)')) node.toggleAttribute('inert',writing);
+    for(const node of book.querySelectorAll('.diary-content > *')) node.toggleAttribute('inert',writing);
   }
   function diaryPopup(html,position=''){
     const popup=el(`<div class="diary-popup ${position}">${html}</div>`);
@@ -1130,19 +1130,23 @@
       </header>
       <div class="diary-scroll"><div class="diary-spread">
         <section class="diary-sheet diary-left" aria-label="${period.name} 일정">
+          <div class="diary-paper"><div class="diary-content">
           <div class="diary-head">
             <button id="diaryPrev" aria-label="이전 ${period.unit}">${svgIco('back')}</button>
             <button class="diary-range" title="날짜 선택"><span>${period.year}</span><strong>${period.label}</strong></button>
             <button id="diaryNext" aria-label="다음 ${period.unit}">${svgIco('back')}</button>
           </div>
           <div class="diary-days"></div>
+          </div></div>
         </section>
         <section class="diary-sheet diary-right" aria-label="목표와 메모">
+          <div class="diary-paper"><div class="diary-content">
           <div class="diary-goals"><h2>${period.goal} 목표</h2><div class="diary-list"></div>
             <button class="diary-add">${svgIco('plus')} 목표 추가</button>
           </div>
           ${diaryMode==='day'?`<div class="diary-todos"><h2>할 일 <button aria-label="할 일 추가">${svgIco('plus')}</button></h2><div class="diary-list"></div></div>`:''}
           <div class="diary-memo"><h2>메모</h2><textarea id="diaryNote" aria-label="${title} 메모" spellcheck="false"></textarea></div>
+          </div></div>
         </section>
       </div></div>
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
@@ -1166,16 +1170,23 @@
       input.focus();
     };
     book.querySelectorAll('[data-mode]').forEach(btn=>btn.onclick=()=>goDiary(diaryDate,btn.dataset.mode));
+    const toolsTop=localStorage.getItem('flowdo.diary.toolsTop');
+    book.classList.toggle('tools-top',toolsTop===null?tabletPen:toolsTop==='1');
     q('.diary-expand').onclick=()=>{ diaryFocus=true; book.classList.add('expanded'); };
     const restore=el(`<button class="diary-restore" aria-label="넓게 보기 종료">${svgIco('shrink')}</button>`);
     restore.onclick=()=>{ diaryFocus=false; book.classList.remove('expanded'); };
     book.appendChild(restore);
     q('#diaryMore').onclick=()=>{
+      const top=book.classList.contains('tools-top');
       const menu=diaryPopup(`<button>${svgIco('menu')} 앱 메뉴</button><button>${svgIco('plus')} 새 할 일</button>
         <button>${svgIco('plan')} ${period.name} 타임박스</button><button>${svgIco('week')} 주간 리뷰</button>
         <button id="diaryPdf" ${diaryPage?.ready&&!pdfBusy?'':'disabled'}>${svgIco('download')} ${period.name} PDF 저장</button>
+        <button id="diaryMoveTools">${svgIco('pen')} 필기 도구 ${top?'아래':'위'}로 이동</button>
         <button>${svgIco('guide')} 필기 사용법</button><button>${svgIco('settings')} 필기 동기화 설정</button>`,'diary-menu');
-      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},()=>exportDiaryPdf(book,period),diaryHelp,()=>{
+      const actions=[openSidebar,()=>newDiaryTask(diaryMode==='day'?diaryDate:null),()=>diaryPlan(diaryMode),()=>{weekReviewStart=ws; setView('weekreview');},()=>exportDiaryPdf(book,period),()=>{
+        book.classList.toggle('tools-top',!top);
+        savePenSetting('toolsTop',top?'0':'1');
+      },diaryHelp,()=>{
         setView('settings'); $('#inkSync').scrollIntoView?.({block:'center'}); $('#inkSync').focus();
       }];
       menu.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ menu.remove(); actions[i](); });
@@ -1200,17 +1211,11 @@
     const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
     const fingers=new Map();
     let scale=1, start=null, palmUntil=0;
-    // 일부 브라우저는 연속 transform 중 첫 배율의 스크롤 범위를 유지한다.
-    function scrollExtent(){
-      view.style.setProperty('--sheet-width',scale*100+'%');
-      view.style.setProperty('--sheet-height',spread.offsetHeight*scale+'px');
-    }
-    // 지면 전체를 같은 비율로 확대한다. 필기 좌표는 확대된 SVG의 실제 크기에서 계산한다.
+    // 지면의 글자 배치는 유지하고 SVG는 확대된 크기에서 직접 그린다.
     function zoom(value,left,top){
       scale=Math.min(3,Math.max(1,value));
       view.dataset.scale=scale;
-      spread.style.transform=scale===1?'':'scale('+scale+')';
-      scrollExtent();
+      spread.style.setProperty('--diary-scale',scale);
       minus.disabled=scale===1; plus.disabled=scale===3;
       reset.textContent=Math.round(scale*100)+'%';
       view.scrollLeft=left; view.scrollTop=top;
@@ -1302,7 +1307,12 @@
         reject(e); return;
       }
       if(e.target.closest('.diary-popup,.diary-ink')) return;
-      q('.diary-popup')?.remove();
+      const popup=q('.diary-popup');
+      if(!popup) return;
+      const tool=e.target.closest('button[data-tool]')?.dataset.tool;
+      popup.remove();
+      // 같은 도구를 다시 눌렀을 때 클릭 핸들러가 설정창을 곧바로 열지 않게 한다.
+      if(tool && (popup.dataset.panel===tool || (tool==='color'&&popup.classList.contains('diary-pen-options')))) reject(e);
     },true);
     view.addEventListener('pointerdown',e=>{
       const writing=isWriting();
@@ -1353,7 +1363,7 @@
       }
       if(e.touches.length>1) e.preventDefault();
     },{passive:false});
-    return {scrollExtent,penStart,penEnd,allowTouch(){palmUntil=0;resetFingers();}};
+    return {penStart,penEnd,allowTouch(){palmUntil=0;resetFingers();}};
   }
 
   function diaryItems(ds){
@@ -2175,6 +2185,8 @@
 
   function diaryHelp(){
     diaryPopup(`<h2>필기 사용법</h2>
+      <p>‘완료’나 같은 도구를 다시 누르면 설정창만 닫힙니다. 필기를 끝내고 메모를 편집하려면 ‘선택 및 이동’을 누르세요.</p>
+      <p>iPad에서는 필기 도구가 기본으로 화면 위에 표시됩니다. 다이어리 메뉴에서 위아래로 옮기면 이 브라우저가 위치를 기억합니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
       <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
@@ -2208,23 +2220,28 @@
     const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
     const svgNS='http://www.w3.org/2000/svg';
     const nodes=new Map();
-    const {scrollExtent,penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch);
+    const {penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch);
     // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
     function positionSticker(node,item){
       const rect=layers[item.side].getBoundingClientRect();
       const ratio=rect.width && rect.height?Math.sqrt((rect.height/912)/(rect.width/724)):1;
       node.setAttribute('transform',`translate(${item.x} ${item.y}) scale(${ratio} ${1/ratio}) rotate(${item.angle})`);
     }
+    function positionPanel(){
+      if(book.classList.contains('tools-top')) book.style.setProperty('--tools-edge',q('.diary-scroll').offsetTop+'px');
+    }
     if(window.ResizeObserver){
       diaryResize=new ResizeObserver(()=>{
         if(!current()) return;
-        scrollExtent();
+        positionPanel();
         for(const item of page.items.values()){
           const node=nodes.get(item.id);
           if(item.emoji && node && diaryGesture?.id!==item.id) positionSticker(node,item);
         }
       });
-      sheets.forEach(sheet=>diaryResize.observe(sheet));
+      // 배율만 바뀌면 스티커의 가로세로 비율은 그대로다.
+      book.querySelectorAll('.diary-paper').forEach(paper=>diaryResize.observe(paper));
+      diaryResize.observe(q('.diary-dock'));
     }
     function strokeStyle(node,item){
       const filled=diaryFilledInk(item);
@@ -2355,6 +2372,20 @@
       if(t==='pen'||t==='marker') marker=t==='marker';
       renderTools();
     }
+    const doneButton='<button class="diary-tool-done">완료</button>';
+    function toolPopup(tool,html,position){
+      positionPanel();
+      const popup=diaryPopup(html,position);
+      popup.dataset.panel=tool;
+      const head=popup.querySelector('.diary-sticker-head')||el(`<div class="diary-tool-head"><strong>${diaryTools[tool]}</strong></div>`);
+      popup.prepend(head);
+      const done=head.appendChild(el(doneButton));
+      done.onclick=()=>{
+        popup.remove();
+        q('button[data-tool='+tool+']').focus({preventScroll:true});
+      };
+      return popup;
+    }
     function showPalette(){
       const colors=marker?{
         노랑:'#f8d439',살구:'#ffb36b',산호:'#ef9384',분홍:'#f894bf',보라:'#bd99ed',파랑:'#88bbef',
@@ -2367,7 +2398,7 @@
       const swatch=(color,name)=>`<button aria-label="${name}" data-color="${color}"><i style="background:${color}"></i></button>`;
       let saved=savedPenColors();
       const sample=marker?null:diaryPenSample(lastPen);
-      const popup=diaryPopup(`<div class="diary-colors" role="group" aria-label="기본 색상">${Object.entries(colors).map(([name,c])=>swatch(c,name)).join('')}</div>
+      const popup=toolPopup(tool,`<div class="diary-colors" role="group" aria-label="기본 색상">${Object.entries(colors).map(([name,c])=>swatch(c,name)).join('')}</div>
         <div class="diary-custom-color"><label><input type="color" aria-label="직접 색상 선택">직접 선택</label><button data-save-color></button></div>
         <div class="diary-saved-colors"><small>저장한 색</small><div class="diary-colors" role="group" aria-label="저장한 색"></div></div>
         ${marker?'<div class="diary-marker-preview"><i></i></div>':'<svg class="diary-pen-preview" viewBox="0 0 120 42" aria-label="필기 미리보기"><path/></svg>'}
@@ -2459,14 +2490,15 @@
       };
     }
     function showSticker(id,kind){
+      positionPanel();
       selected=id; nodes.get(id)?.classList.add('chosen');
       const remove=`<button aria-label="스티커 삭제" data-remove>${svgIco('trash')}</button>`;
       const direct=kind==='touch'||navigator.maxTouchPoints>0;
-      const popup=diaryPopup(direct?`<span>두 손가락으로 크기 조절과 회전</span>${remove}`:`<div class="diary-sticker-actions">
+      const popup=diaryPopup(direct?`<span>두 손가락으로 크기 조절과 회전</span><div class="diary-sticker-buttons">${remove}${doneButton}</div>`:`<div class="diary-sticker-actions">
         <button aria-label="작게" data-size="-10">−</button><button aria-label="크게" data-size="10">＋</button>
         <button aria-label="반시계 방향 회전" title="왼쪽으로 15°" data-turn="-15">↺</button>
         <button aria-label="회전" title="오른쪽으로 15°" data-turn="15">↻</button>
-        ${remove}</div>
+        ${remove}${doneButton}</div>
         <label>회전<input type="range" min="-180" max="180" step="1" aria-label="회전 각도"></label>
         <button class="diary-angle" aria-label="회전 초기화" title="0°로 되돌리기"></button>`,'diary-sticker-edit');
       popup.querySelector('[data-remove]').onclick=()=>{
@@ -2475,6 +2507,7 @@
         commit([{id,before,after:null}]);
         popup.remove(); selected='';
       };
+      popup.querySelector('.diary-tool-done').onclick=()=>{ popup.remove(); setTool('select'); };
       if(!direct) mouseControls(popup,id);
       const box=nodes.get(id).getBoundingClientRect(), panel=popup.getBoundingClientRect();
       if(box.bottom>panel.top-12 && box.right>panel.left && box.left<panel.right) popup.classList.add('above');
@@ -2495,7 +2528,7 @@
         if(before.angle!==after.angle||before.size!==after.size) commit([{id,before,after}]);
         update(after);
       }
-      popup.querySelectorAll('button:not([data-remove])').forEach(b=>b.onclick=()=>{
+      popup.querySelectorAll('[data-size],[data-turn],.diary-angle').forEach(b=>b.onclick=()=>{
         const item=page.items.get(id);
         if(!item) return;
         if(b.dataset.size) edit({size:Math.min(item.image?240:150,Math.max(28,item.size+Number(b.dataset.size)))});
@@ -2530,7 +2563,7 @@
         apply(batch,t==='undo');
       }else if(t==='color') showPalette();
       else if(t==='eraser'){
-        const popup=diaryPopup(`<div class="diary-erase-modes"><button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button></div>
+        const popup=toolPopup(t,`<div class="diary-erase-modes"><button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button></div>
           <div class="diary-eraser-preview" aria-hidden="true"><i></i></div>
           <label class="diary-width">지우개 크기<input data-eraser-size type="range" min="6" max="60" value="${diaryPen.eraserSize}" aria-label="지우개 크기"><output></output></label>
           ${palmOption()}
@@ -2577,7 +2610,7 @@
         const groups=Object.entries(diaryEmojiGroups);
         const tabs=groups.map(([name],i)=>`<button data-group="${i}" aria-pressed="${i===0}">${name}</button>`).join('');
         const emoji=groups.map(([,items],i)=>`<div class="diary-stickers"${i?' hidden':''}>${items.map(s=>`<button>${s}</button>`).join('')}</div>`).join('');
-        const popup=diaryPopup(`<div class="diary-sticker-head"><small>스티커</small>
+        const popup=toolPopup(t,`<div class="diary-sticker-head"><strong>스티커</strong>
           <button class="diary-photo">${svgIco('plus')} 내 사진 추가</button>
           <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
           <small class="diary-photo-note">${inkEnabled()?'붙인 사진의 축소본도 계정에 동기화됩니다.':'사진은 축소해 이 브라우저에 저장합니다.'}</small><div class="diary-art">${art}</div>
@@ -2642,7 +2675,8 @@
         // 종료 신호가 누락된 경우에도 새 펜 접촉은 별도 획이다. 지우개는 취소한다.
         finishGesture(prior,false);
       }
-      const point=diaryPoint(rect,e.clientX,e.clientY);
+      // 확대하면 원본 좌표의 반올림 오차도 커지므로 펜은 보정점과 같은 소수 둘째 자리로 기록한다.
+      const point=diaryPoint(rect,e.clientX,e.clientY,tool==='pen'?100:10);
       const [x,y]=point;
       const before=page.items.get(e.target.dataset.id);
       if(tool==='select'&&!before?.emoji) return;
@@ -2686,7 +2720,7 @@
     }
     function sample(g,e){
       const {points,pressures}=g.item, i=points.length-1, last=points[i];
-      const p=diaryPoint(g.rect,e.clientX,e.clientY);
+      const p=diaryPoint(g.rect,e.clientX,e.clientY,g.tool==='pen'?100:10);
       if(p[0]===last[0]&&p[1]===last[1]) return;
       const lastPressure=pressures?.[i], pressure=pressures && penPressure(e,lastPressure);
       if(i && g.item.marker) points[i]=diarySmoothPoint(g.previous,last,p);
@@ -2717,7 +2751,7 @@
       const next=e.getPredictedEvents()[0];
       if(!next||next.timeStamp-e.timeStamp>12) return;
       const a=ps[i-2], b=ps[i-1], c=ps[i];
-      const p=diaryPoint(g.rect,next.clientX,next.clientY);
+      const p=diaryPoint(g.rect,next.clientX,next.clientY,g.tool==='pen'?100:10);
       const dx=c[0]-b[0],dy=c[1]-b[1], vx=p[0]-c[0],vy=p[1]-c[1];
       const len=Math.hypot(dx,dy), lead=Math.hypot(vx,vy);
       if(!len||!lead||dx*vx+dy*vy<.94*len*lead ||
@@ -5311,6 +5345,8 @@
   function toast(msg, undo){ // undo: 실행 취소 콜백(있으면 버튼 표시, 더 오래 유지)
     document.querySelectorAll('.toast').forEach(x=>x.remove()); // 한 번에 하나만(차분)
     const t=el(`<div class="toast">${esc(msg)}${undo?`<button class="toast-undo">실행 취소</button>`:''}</div>`);
+    const paper=$('.diary.tools-top .diary-scroll');
+    if(paper) t.style.top=paper.getBoundingClientRect().top+8+'px';
     if(undo) t.querySelector('.toast-undo').onclick=()=>{ t.remove(); undo(); };
     document.body.appendChild(t); setTimeout(()=>t.remove(), undo?5000:2200);
   }
