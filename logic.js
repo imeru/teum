@@ -332,6 +332,7 @@ function diaryPoint(rect,x,y,units=10){
   const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*units)/units;
   return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
 }
+function diaryInkOrder(a,b){ return a.at-b.at || a.id.localeCompare(b.id); }
 // 올가미의 끝은 시작점에 연결한다. 점 하나짜리 획도 포함하고 경계에 걸친 긴 획은 남겨 둔다.
 function diaryLassoIds(items,side,loop){
   if(loop.length<3) return [];
@@ -375,6 +376,15 @@ function diaryInkBounds(strokes){
 function diaryLassoMove(box,start,point,sx=1,sy=1){
   const shift=(i,min,max,size,scale)=>Math.max(-min*scale,Math.min(size-max*scale,point[i]-start[i]*scale));
   return {sx,sy,dx:shift(0,box.left,box.right,724,sx),dy:shift(1,box.top,box.bottom,912,sy)};
+}
+// 좁은 지면에 다 들어가지 않는 경우에만 같은 비율로 줄인다.
+function diaryPasteMove({box,width,height},target,point){
+  const {left,top,right,bottom}=box, sx=width/target.width, sy=height/target.height;
+  const fit=Math.min(1,724/((right-left)*sx),912/((bottom-top)*sy));
+  return diaryLassoMove(box,[(left+right)/2,(top+bottom)/2],point,sx*fit,sy*fit);
+}
+function diaryMovedPoints(points,{sx,sy,dx,dy}){
+  return points.map(([x,y])=>[Math.round((x*sx+dx)*100)/100,Math.round((y*sy+dy)*100)/100]);
 }
 // 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.
 function diaryFingerPair([x1,y1],[x2,y2]){

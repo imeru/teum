@@ -782,13 +782,26 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-eraser-ring{position:absolute;transform:translate(-50%,-50%);z-index:2}
 .diary-tools button[data-erase=part]:after{content:"";position:absolute;right:15%;top:12%;width:7px;height:7px;border:1px dashed currentColor;border-radius:50%}
 .diary-lasso{pointer-events:none;fill:#3777af10;stroke:#236298;stroke-width:1.5;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}
-.diary-tools .diary-lasso-info,.diary-tools .diary-lasso-done,
+.diary-tools .diary-lasso-info,.diary-tools .diary-lasso-done,.diary-tools .diary-lasso-copy,.diary-tools .diary-lasso-delete,
+.diary-tools .diary-lasso-paste[hidden],
 .has-lasso .diary-tools :is([data-tool=pen],[data-tool=marker],[data-tool=eraser],[data-tool=sticker]){display:none}
 .has-lasso .diary-lasso-info{display:block;order:1;white-space:nowrap;font-size:14px;color:var(--sub);margin:0 8px}
 .has-lasso .diary-tools [data-tool=color]{order:2;display:flex;justify-content:center;gap:7px;min-width:72px;font-size:14px}
 .has-lasso .diary-tools [data-tool=color]:after{content:"색상"}
-.has-lasso .diary-lasso-done{display:grid;order:3;min-width:44px;color:#286148;font-size:14px;font-weight:650}
-.has-lasso .diary-tools :is([data-tool=undo],[data-tool=redo]){order:4}
+.has-lasso .diary-tools :is(.diary-lasso-copy,.diary-lasso-delete,.diary-lasso-done){display:grid;order:3;font-size:14px}
+.diary-tools .diary-lasso-paste{order:3;min-width:70px;font-size:14px;white-space:nowrap}
+.has-lasso .diary-lasso-done{color:#286148;font-weight:650}
+.diary-tools :is([data-tool=undo],[data-tool=redo]){order:4}
+@media(max-width:900px){
+  .diary.has-paste .diary-tools{gap:2px}
+  .diary.has-paste .diary-tools button{min-width:0}
+  .diary.has-paste .diary-tools .diary-lasso-paste{min-width:60px}
+  .has-lasso .diary-lasso-info{position:absolute;clip-path:inset(50%)}
+  .has-lasso .diary-tools [data-tool=color]:after{display:none}
+}
+@media(min-width:681px) and (max-width:900px){
+  .diary.has-paste .diary-tools{max-width:calc(96vw - 272px)}
+}
 .ink-sync-option{display:flex;align-items:center;gap:8px;cursor:pointer}
 .ink-sync-option input{width:18px;height:18px;accent-color:var(--focus)}
 #inkRetry[hidden]{display:none}
@@ -894,7 +907,11 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
   .diary-palette,.diary-decor,.diary-sticker-edit{bottom:calc(112px + env(safe-area-inset-bottom));max-height:calc(100% - 125px - env(safe-area-inset-bottom))}
   .diary-tools{width:min(100%,394px);padding:4px 6px}
   .diary-tools button{flex:1;min-width:0}
-  .has-lasso .diary-lasso-info{margin:0 3px;font-size:12px}
+}
+@media(max-width:380px){
+  .diary.has-paste .diary-tools{gap:0;padding:4px}
+  .diary.has-paste .diary-tools button{font-size:12px;margin-left:0}
+  .diary.has-paste .diary-tools .diary-lasso-paste{min-width:50px}
 }
 @media(max-width:640px){
   .diary .diary-cell{padding:9px 3px;font-size:11px}

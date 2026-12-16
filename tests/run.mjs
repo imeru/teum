@@ -2307,6 +2307,81 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('올가미 복사와 붙여넣기, 선택 삭제');
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+  const ds='2026-06-17', key='flowdo.diary.ink.v1:local:day:';
+  const pen={id:'pen',side:0,at:2,width:2,marker:false,linear:true,color:'#173864',points:[[100,100],[120,110]],pressures:[.4,.7]};
+  const dot={...pen,id:'dot',at:3,engine:'perfect-freehand',points:[[105,120]],pressures:[.3]};
+  const high={id:'high',side:0,at:1,width:12,marker:true,color:'#f8d439',points:[[100,130],[120,130]]};
+  const other={...pen,id:'other',at:4,points:[[110,90],[180,90]]};
+  const star={id:'star',side:0,at:5,emoji:'⭐',size:38,x:105,y:120,angle:15};
+  const initial=[pen,dot,high,other,star];
+  w.localStorage.setItem(key+ds,JSON.stringify(initial));
+  $('.diary-range').click(); $('.date-picker input').value=ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode=day]').click();
+  const saved=(day=ds)=>JSON.parse(w.localStorage.getItem(key+day)||'[]');
+  const tool=t=>$('button[data-tool='+t+']').click();
+  const action=t=>$('.diary-lasso-'+t).click();
+  const trace=(side,pts,end='up',kind='pen')=>{
+    const layer=$$('.diary-ink')[side];
+    const scale=+$('.diary-scroll').dataset.scale;
+    layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724*scale,912*scale);
+    pts.forEach(([x,y],i)=>{
+      const type=i===0?'down':i===pts.length-1?end:'move';
+      const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,clientX:x,clientY:y});
+      Object.defineProperties(e,{pointerId:{value:1},pointerType:{value:kind}});
+      layer.dispatchEvent(e);
+    });
+  };
+  tool('lasso');
+  trace(0,[[80,70],[140,70],[140,150],[80,150]]);
+  ck('복사 전 붙여넣기 비활성화',$('.diary-lasso-paste').disabled);
+  action('copy');
+  ck('복사만 하면 원본과 선택, 취소 기록 유지',JSON.stringify(saved())===JSON.stringify(initial) &&
+    $$('.diary-ink .chosen').length===3 && $('[data-tool=undo]').disabled && !$('.diary-lasso-paste').disabled);
+  tool('color'); $('[data-color="#37785a"]').click(); $('.diary-tool-done').click();
+  action('paste'); action('paste');
+  ck('붙여넣기 대기 해제 시 원래 선택 유지',$('.diary-lasso-paste').getAttribute('aria-pressed')==='false' && $('.diary.has-lasso'));
+  action('paste'); trace(1,[[310,320],[310,320]],'up','touch');
+  ck('펜 전용에서 손바닥 접촉은 붙여넣지 않음',saved().length===5 && $('.diary-lasso-paste').getAttribute('aria-pressed')==='true');
+  trace(1,[[310,320],[310,320]],'cancel');
+  ck('입력 취소 시 복사본을 만들지 않음',saved().length===5 && !w.syncBusy());
+  action('paste'); trace(1,[[310,320],[310,320]]);
+  const [h,p,d]=saved().slice(5);
+  ck('붙여넣은 획만 새 ID로 선택하고 그린 순서 보존',saved().length===8 && new Set(saved().map(s=>s.id)).size===8 &&
+    $$('.diary-right .chosen').map(n=>n.dataset.id).join()===[h.id,p.id,d.id].join() && h.at<p.at && p.at<d.at);
+  ck('복사 당시의 색과 굵기, 필압, 기존 펜 형식 보존',h.marker && h.color===high.color && h.width===high.width &&
+    p.color===pen.color && p.pressures.join()===pen.pressures.join() && d.engine===dot.engine &&
+    p.points[1][0]-p.points[0][0]===20 && saved()[0].color==='#37785a');
+  action('delete');
+  ck('복사본만 삭제하고 원래 글씨와 스티커 보존',saved().length===5 && !$('.diary.has-lasso') &&
+    saved().every((v,i)=>v.id===initial[i].id) && $('.toast-undo'));
+  $('.toast-undo').click();
+  ck('삭제 취소 한 번으로 세 획 복구',saved().length===8 && $$('.diary-right path').length===3);
+  tool('undo');
+  ck('붙여넣기 취소 한 번으로 세 획 제거',saved().length===5 && !$('.diary-right path'));
+  tool('redo');tool('redo');
+  ck('붙여넣기와 삭제를 순서대로 다시 실행',saved().length===5 && $('[data-tool=redo]').disabled);
+  trace(0,[[80,70],[140,70],[140,150],[80,150]]);
+  action('delete');
+  ck('선택한 원본 삭제 후에도 경계를 넘은 획과 스티커 유지',JSON.stringify(saved())===JSON.stringify([other,star]));
+  tool('select');
+  $('#diaryNext').click();
+  ck('화살표로 날짜를 바꿔도 붙여넣기 가능',!$('.diary-lasso-paste').hidden && !$('.diary-lasso-paste').disabled);
+  for(let i=0;i<8;i++) $('.diary-zoom-in').click();
+  action('paste'); trace(0,[[2,3],[2,3]]);
+  const next=saved('2026-06-18');
+  ck('다른 날짜 300% 확대 화면에 붙여도 크기와 지면 경계 유지',next.length===3 &&
+    next[1].points[1][0]-next[1].points[0][0]===20 && next.every(v=>v.side===0) &&
+    w.diaryBackupRows({format:'teum.diary.ink.v1',rows:next.map(value=>({key:'day:2026-06-18',value}))},[])?.length===3);
+  action('paste'); trace(0,[[900,900],[900,900]]);
+  ck('같은 복사본을 반복해서 붙여도 모두 독립된 획',new Set(saved('2026-06-18').map(s=>s.id)).size===6 && saved().length===2 && !getErr());
+  const move=w.diaryPasteMove({box:{left:0,right:724,top:0,bottom:100},width:900,height:912},{width:450,height:912},[362,300]);
+  ck('페이지보다 넓은 글씨는 가로세로 비율을 유지하며 맞춤',move.sx===1 && move.sy===.5 && move.dx===0);
+  w.close();
+}
+
+{
   section('다이어리 필기 도구 위치');
   for(const [ipad,toolsTop,top] of [[true,undefined,true],[false,undefined,false],[true,'0',false],[false,'1',true]]){
     const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad,penSettings:toolsTop==null?{}:{toolsTop}});
@@ -3428,6 +3503,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     Object.defineProperties(ev,{pointerId:{value:7},pointerType:{value:'pen'}});
     layer.dispatchEvent(ev);
   }
+  a.$('.diary-lasso-copy').click();
   a.$('button[data-tool=color]').click();
   const picker=a.$('.diary-popup input[type=color]');
   picker.value='#c65c20'; picker.dispatchEvent(new w.Event('change'));
@@ -3468,13 +3544,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await a.sync();
   a.$('[data-tool=undo]').click();
   ck('다른 기기가 한 조각을 지운 뒤 이전 분할 취소로 나머지를 지울 수 없음',a.$('[data-tool=undo]').disabled && a.$$('.diary-ink path').length===1 && a.read().filter(x=>x.points).length===1);
+  a.$('button[data-tool=lasso]').click();
+  a.$('.diary-lasso-paste').click();
+  for(const type of ['pointerdown','pointerup']){
+    const ev=new w.MouseEvent(type,{bubbles:true,button:0,clientX:300,clientY:310});
+    Object.defineProperties(ev,{pointerId:{value:3},pointerType:{value:'pen'}});
+    layer.dispatchEvent(ev);
+  }
+  const copyId=a.$('.diary-ink .chosen').dataset.id;
+  await a.sync();await b.sync();
+  ck('복사본만 새 ID로 동기화하고 원래 획의 삭제 기록 보존',copyId!==pen.id && b.read().some(x=>x.id===copyId && x.points?.length===2) &&
+    b.read().some(x=>x.id===pen.id && x.deleted));
+  a.$('.diary-lasso-delete').click();await a.sync();await b.sync();
+  ck('선택 삭제는 다른 기기에서도 복사본만 지움',b.read().some(x=>x.id===copyId && x.deleted) && b.read().filter(x=>x.points).length===1);
+  a.$('.toast-undo').click();await a.sync();await b.sync();
+  ck('선택 삭제 취소 후 다른 기기에도 복사본 복원',b.read().some(x=>x.id===copyId && x.points?.length===2));
   row.data=pack([...row.data.items,{...sticker,id:'late'}]);row.updated_at='2030-01-01T00:00:00.000Z';
   let release;
   beforeRead=()=>new Promise(resolve=>{release=resolve;});
   await b.sync(); b.$('#inkSync').click(); release(); await sleep(0);
   ck('꺼진 뒤 도착한 응답 무시',!b.read().some(x=>x.id==='late') && !b.$('#inkSync').checked);
   beforeRead=()=>new Promise(resolve=>{release=resolve;});
-  await a.sync();await a.switchTo('ink-b');release();await sleep(0);a.settings();
+  await a.sync();await a.switchTo('ink-b');release();await sleep(0);
+  a.$('button[data-tool=lasso]').click();
+  ck('계정 전환 시 이전 계정의 임시 복사본은 붙여넣기 불가',a.$('.diary-lasso-paste').hidden && a.$('.diary-lasso-paste').disabled);
+  a.settings();
   ck('계정이 바뀌면 최종 응답을 무시하고 새 계정은 동기화 꺼짐',!a.read().some(x=>x.id==='late')&&!a.$('#inkSync').checked&&ids.every(k=>k===id));
   ck('필기 전용 동기화 런타임 오류 없음',!a.getErr()&&!b.getErr());
   a.window.close();b.window.close();

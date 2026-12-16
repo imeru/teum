@@ -1014,7 +1014,7 @@
   }
 
   // ---------- 다이어리 ----------
-  let diaryDate=todayStr(), diaryFocus=false, diaryGesture=null;
+  let diaryDate=todayStr(), diaryFocus=false, diaryGesture=null, inkClipboard=null;
   window.addEventListener('pagehide',()=>diaryGesture?.interrupt?.());
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden) diaryGesture?.interrupt?.();
@@ -1151,7 +1151,11 @@
       </div></div>
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
         ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
-        <span class="diary-lasso-info" role="status"></span><button class="diary-lasso-done">완료</button>
+        <span class="diary-lasso-info" role="status"></span>
+        <button class="diary-lasso-copy">복사</button>
+        <button class="diary-lasso-paste" aria-pressed="false" hidden>붙여넣기</button>
+        <button class="diary-lasso-delete">삭제</button>
+        <button class="diary-lasso-done">완료</button>
       </div><div class="diary-zoom" role="group" aria-label="지면 확대와 축소">
         <button class="diary-zoom-out" aria-label="지면 축소">−</button>
         <button class="diary-zoom-reset" aria-label="원래 크기로 보기">100%</button>
@@ -2109,7 +2113,7 @@
   }
   async function drawPdfInk(ctx,items,split,width,height){
     const art=new Map();
-    for(const item of items.sort((a,b)=>a.at-b.at || a.id.localeCompare(b.id))){
+    for(const item of items.sort(diaryInkOrder)){
       const {side,emoji,size}=item;
       const left=side?split:0,w=side?width-split:split,sx=w/724,sy=height/912;
       ctx.save();
@@ -2189,6 +2193,7 @@
       <p>‘완료’나 같은 도구를 다시 누르면 설정창만 닫힙니다. 필기를 끝내고 메모를 편집하려면 ‘선택 및 이동’을 누르세요.</p>
       <p>iPad에서는 필기 도구가 기본으로 화면 위에 표시됩니다. 다이어리 메뉴에서 위아래로 옮기면 이 브라우저가 위치를 기억합니다.</p>
       <p>‘올가미’로 손글씨를 둘러싸세요. 점선 안을 끌어 옮기거나 ‘색상’을 눌러 선택한 획의 색을 바꿀 수 있습니다. 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
+      <p>‘복사’와 ‘붙여넣기’를 차례로 누르고 글씨를 놓을 곳을 짚으세요. 다른 날짜에 붙이려면 복사 후 화살표로 돌아가 날짜를 바꾸세요. ‘삭제’는 선택한 획만 지웁니다. 붙여넣기와 삭제는 각각 한 번에 취소할 수 있습니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
       <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
@@ -2200,7 +2205,7 @@
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
   }
   function mountDiaryInk(book,periodKey,scroll){
-    const key=diaryOwner()+':'+periodKey;
+    const owner=diaryOwner(), key=owner+':'+periodKey;
     diaryResize?.disconnect();
     const sheets=[...book.querySelectorAll('.diary-sheet')];
     const layers=sheets.map(sheet=>{
@@ -2212,7 +2217,8 @@
     const buttons=[...book.querySelectorAll('[data-tool]')];
     const status=el('<button class="diary-retry">필기 저장 다시 시도</button>');
     book.appendChild(status);
-    let pendingSticker='', selected='', marker=diaryPen.tool==='marker', lastPen=null, lasso=null;
+    let pendingSticker='', selected='', marker=diaryPen.tool==='marker', lastPen=null, lasso=null, pasting=false;
+    const paste=q('.diary-lasso-paste');
     if(diaryPen.tool==='sticker') diaryPen.tool='select';
     const page=unsavedInk.get(key) || (diaryPage?.key===key && diaryPage.ready ? diaryPage :
       {key,items:new Map(),gone:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
@@ -2294,6 +2300,10 @@
       if(book.dataset.tool!==diaryPen.tool) setDiaryTextLock(book,isWriting());
       book.dataset.tool=diaryPen.tool;
       book.classList.toggle('pen-only',diaryPen.penOnly);
+      paste.disabled=!page.ready || inkClipboard?.owner!==owner;
+      paste.hidden=!lasso && (paste.disabled || !['select','lasso'].includes(diaryPen.tool));
+      book.classList.toggle('has-paste',!paste.hidden);
+      paste.setAttribute('aria-pressed',String(pasting));
       for(const b of buttons){
         const t=b.dataset.tool;
         if(['select','lasso','pen','marker','eraser','sticker'].includes(t)) b.setAttribute('aria-pressed',String(t===diaryPen.tool));
@@ -2314,7 +2324,7 @@
     function refresh(){
       clearLasso();
       nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
-      [...page.items.values()].sort((a,b)=>a.at-b.at || a.id.localeCompare(b.id)).forEach(paint);
+      [...page.items.values()].sort(diaryInkOrder).forEach(paint);
       renderTools();
     }
     // 잘린 획은 원본과 조각을 함께 되돌린다. 일부가 다른 기기에서 바뀌면 그 작업 단위로 취소 기록을 버린다.
@@ -2372,6 +2382,16 @@
       if(page.undo.length>60) page.undo.shift();
       apply(batch);
     }
+    function deleteInk(batch,message){
+      toast(message,()=>{
+        // 알림이 떠 있는 동안 새로 쓴 획이나 다른 지면의 작업을 취소하지 않는다.
+        if(!current()||diaryGesture||page.undo[page.undo.length-1]!==batch) return toast('화면이나 필기가 바뀌어 이 알림에서 취소할 수 없습니다.');
+        q('[data-tool=undo]').click();
+      });
+      commit(batch);
+    }
+    // 같은 밀리초에 추가한 획도 다시 불러올 때 그린 순서가 바뀌지 않게 한다.
+    function nextInkTime(){ return page.lastAt=Math.max(Date.now(),(page.lastAt||0)+1); }
     function setTool(t){
       if(t!==diaryPen.tool) allowTouch();
       if(selected) nodes.get(selected)?.classList.remove('chosen');
@@ -2584,6 +2604,7 @@
     },true);
     buttons.forEach(b=>b.onclick=()=>{
       const t=b.dataset.tool;
+      if(pasting){ pasting=false; renderTools(); }
       if(t!=='color') clearLasso();
       if(t==='undo'||t==='redo'){
         const batch=page[t].pop();
@@ -2626,12 +2647,7 @@
           }
           if(!batch.length||!confirm(target+'의 펜과 형광펜 자국을 모두 지울까요?\n스티커와 입력한 메모는 그대로 남습니다.')) return;
           popup.remove();
-          toast(target+'의 필기를 지웠습니다.',()=>{
-            // 알림이 떠 있는 동안 새로 쓴 획이나 다른 지면의 작업을 취소하지 않는다.
-            if(!current()||diaryGesture||page.undo[page.undo.length-1]!==batch) return toast('화면이나 필기가 바뀌어 이 알림에서 취소할 수 없습니다.');
-            q('[data-tool=undo]').click();
-          });
-          commit(batch);
+          deleteInk(batch,target+'의 필기를 지웠습니다.');
         });
       }
       else if(t==='sticker'){
@@ -2672,7 +2688,46 @@
       }else if((t==='pen'||t==='marker')&&t===diaryPen.tool) showPalette();
       else setTool(t);
     });
+    // 100% 기준으로 보관해야 배율을 바꾼 뒤 붙여도 글씨 크기가 같다.
+    function paperSize(side){
+      const rect=layers[side].getBoundingClientRect(), scale=+q('.diary-scroll').dataset.scale;
+      return {width:rect.width/scale,height:rect.height/scale};
+    }
+    q('.diary-lasso-copy').onclick=()=>{
+      if(!current()||!lasso||diaryGesture) return;
+      const strokes=lasso.ids.map(id=>page.items.get(id)).sort(diaryInkOrder);
+      inkClipboard={owner,strokes,box:lasso.box,...paperSize(lasso.side)};
+      pasting=false;
+      renderTools();
+      toast(strokes.length+'획을 복사했습니다.');
+    };
+    q('.diary-lasso-delete').onclick=()=>{
+      if(!current()||!lasso||diaryGesture) return;
+      const batch=lasso.ids.map(id=>({id,before:page.items.get(id),after:null}));
+      clearLasso();
+      deleteInk(batch,'선택한 '+batch.length+'획을 삭제했습니다.');
+    };
+    paste.onclick=()=>{
+      if(!current()||diaryGesture||inkClipboard?.owner!==owner) return;
+      if(diaryPen.tool==='select') setTool('lasso');
+      pasting=!pasting;
+      renderTools();
+      toast(pasting?'붙여넣을 곳을 짚으세요.':'붙여넣기를 취소했습니다.');
+    };
+    function pasteInk(side,point){
+      if(inkClipboard?.owner!==owner) return;
+      const shift=diaryPasteMove(inkClipboard,paperSize(side),point);
+      const batch=inkClipboard.strokes.map(stroke=>{
+        const id=uid();
+        return {id,after:{...stroke,id,side,at:nextInkTime(),points:diaryMovedPoints(stroke.points,shift)}};
+      });
+      clearLasso();
+      toast(batch.length+'획을 붙여넣었습니다.');
+      commit(batch);
+      showLasso(batch.map(s=>s.id),side);
+    }
     function clearLasso(){
+      pasting=false;
       if(!lasso) return;
       q('[data-panel=color]')?.remove();
       lasso.frame.remove();
@@ -2698,6 +2753,7 @@
       renderTools();
     }
     function startLasso(g){
+      if(pasting){ g.paste=true; return; }
       const [x,y]=g.start, box=lasso?.box;
       if(lasso?.side===g.side && x>=box.left-6 && x<=box.right+6 && y>=box.top-6 && y<=box.bottom+6){
         g.rects=layers.map(layer=>layer.getBoundingClientRect());
@@ -2711,6 +2767,12 @@
       layers[g.side].appendChild(g.outline);
     }
     function moveLasso(g,e,samples){
+      if(g.paste){
+        const r=g.rect;
+        g.place=e.clientX>=r.left && e.clientX<=r.right && e.clientY>=r.top && e.clientY<=r.bottom
+          ?diaryPoint(r,e.clientX,e.clientY,100):null;
+        return;
+      }
       if(g.loop){
         for(const p of [...samples,e]){
           const next=diaryPoint(g.rect,p.clientX,p.clientY), last=g.loop[g.loop.length-1];
@@ -2734,6 +2796,12 @@
       }
     }
     function finishLasso(g,done){
+      if(g.paste){
+        pasting=false;
+        if(done && g.place) pasteInk(g.side,g.place);
+        else renderTools();
+        return;
+      }
       if(g.loop){
         g.outline.remove();
         if(!done||g.loop.length<3) return;
@@ -2748,10 +2816,9 @@
         if(g.crossed){ refresh(); showLasso(ids,side); }
         return;
       }
-      const {sx,sy,dx,dy}=g.shift;
       const batch=ids.map(id=>{
         const before=page.items.get(id);
-        const points=before.points.map(([x,y])=>[Math.round((x*sx+dx)*100)/100,Math.round((y*sy+dy)*100)/100]);
+        const points=diaryMovedPoints(before.points,g.shift);
         return {id,before,after:{...before,side:g.to,points}};
       });
       clearLasso();
@@ -2815,8 +2882,7 @@
       if(tool==='lasso'){ startLasso(g); return; }
       if(tool==='eraser'){ clearLasso(); startErase(g,e); return; }
       if(tool==='select'){ g.before=before; g.item={...before}; paint(g.item); return; }
-      // 같은 밀리초에 시작한 획도 다시 불러올 때 그린 순서가 바뀌지 않게 한다.
-      const at=page.lastAt=Math.max(Date.now(),(page.lastAt||0)+1);
+      const at=nextInkTime();
       if(tool==='sticker'){
         g.item={id,side,x,y,...pendingSticker,size:pendingSticker.image?128:59,angle:0,at};
         paint(g.item);
@@ -5303,6 +5369,7 @@
   // 로그인 게이트: 로그인 전까지 앱 위를 덮는다(로그인 필수).
   function updateAuthGate(){
     const g=document.getElementById('authGate'); if(!g) return;
+    if(inkClipboard && inkClipboard.owner!==diaryOwner()) inkClipboard=null;
     if(syncBase && syncBase.key!==syncKey()){ syncBase=null; lastSyncSig=''; }
     if(deferredPullKey!==syncKey()) deferredPullKey='';
     if(currentView==='diary' && diaryPage?.key!==diaryOwner()+':'+diaryPeriod(diaryMode,diaryDate).key) renderDiary();
@@ -5327,6 +5394,7 @@
     if(error) alert('로그인 실패: '+error.message);
   }
   async function googleLogout(){
+    inkClipboard=null;
     authRevision++;
     resetInkSync();
     clearTimeout(syncTimer);
