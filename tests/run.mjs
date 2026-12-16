@@ -2408,6 +2408,99 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('손바닥 접촉 중 짧은 펜 획 복구');
+  for(const engine of ['teum','perfect-freehand']){
+    const {window:w,$,getErr}=boot(baseState(),{lastview:'diary',ipad:true});
+    const layer=$('.diary-ink'),doc=w.document;
+    layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+    const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS))||'[]');
+    const event=(type,id,x,opts={},target=layer)=>{
+      const e=new w.MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:200});
+      for(const [key,value] of Object.entries({pointerType:'pen',pointerId:id,pressure:.4,...opts})) Object.defineProperty(e,key,{value});
+      target.dispatchEvent(e);
+    };
+    const contact=(type,id,x,touchType='stylus')=>{
+      const e=new w.Event('touch'+type,{bubbles:true,cancelable:true});
+      const t={identifier:id,target:layer,touchType,force:.4,clientX:x,clientY:200};
+      const palm={identifier:8,touchType:'direct',target:layer,clientX:510,clientY:300};
+      Object.assign(e,{changedTouches:[t],touches:type==='end'||type==='cancel'?[palm]:[palm,t]});
+      layer.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const pen=(id,x)=>{event('pointerdown',id,x);event('pointerup',id,x+3);};
+    const verify=(name,ok)=>ck(engine+' '+name,ok);
+    $('button[data-tool=pen]').click();$('button[data-tool=color]').click();
+    $('[data-engine="'+engine+'"]').click();$('[data-pressure]').click();
+    event('pointerdown',8,510,{pointerType:'touch',width:45});
+    event('pointerdown',1,40);event('pointermove',1,43);
+    for(let i=0;i<5;i++) pen(2+i,75+10*i);
+    event('pointerup',1,49);
+    verify('지연된 종료가 다음 다섯 획을 막지 않음',saved().length===6 && saved().map(p=>p.points[0][0]).join()==='40,75,85,95,105,115');
+    event('pointerdown',7,155);event('pointermove',7,158);pen(7,180);
+    verify('같은 펜 번호 재사용 시 이전 획과 분리',saved().length===8 && saved().at(-2).points.at(-1)[0]===158 && saved().at(-1).points[0][0]===180);
+    event('pointerdown',1,200);event('pointerup',1,204,{},doc);
+    verify('영역 밖에서 펜을 떼도 끝점 저장 후 입력 잠금 해제',!w.syncBusy() && saved().at(-1).points.at(-1)[0]===204);
+    event('pointerdown',1,215);event('lostpointercapture',1,215,{buttons:1});
+    event('pointermove',1,217,{buttons:1},doc);event('pointerup',1,219,{},doc);
+    verify('펜이 눌려 있으면 캡처 해제 후에도 실제 이동과 끝점 수집',saved().at(-1).points.length===3 && saved().at(-1).points.at(-1)[0]===219 && !w.syncBusy());
+    const before=saved().length;
+    event('pointerdown',2,240);event('pointercancel',2,0,{pressure:0});event('lostpointercapture',2,0);
+    event('pointerdown',3,260,{pressure:0});event('pointercancel',3,0,{pressure:0});
+    event('pointerdown',4,270,{pointerType:'touch'});event('pointercancel',4,0,{pointerType:'touch'});
+    verify('실제 필압이 있는 짧은 점만 한 번 보존',saved().length===before+1 && saved().at(-1).points.length===1 &&
+      saved().at(-1).points[0][0]===240 && saved().at(-1).pressures[0]===.4);
+    const normal=saved().length;
+    event('pointerdown',1,300);
+    verify('손바닥과 함께 들어온 펜의 기본 입력을 취소하지 않음',!contact('start',9,300));
+    contact('move',9,303);event('pointermove',1,303);event('pointerup',1,305);contact('end',9,305);
+    verify('포인터와 스타일러스 접촉이 모두 오면 한 획만 저장',saved().length===normal+1 && saved().at(-1).points.length===3);
+    contact('start',10,320);contact('move',10,322);contact('end',10,325);
+    contact('start',11,340,'direct');contact('end',11,345,'direct');
+    contact('start',12,360,'');contact('end',12,364,'');
+    verify('포인터가 빠져도 명시적인 펜 접촉만 복구',saved().length===normal+2 && saved().at(-1).points.at(-1)[0]===325);
+    contact('start',14,390);event('pointerdown',7,390);contact('move',14,392);event('pointermove',7,392);
+    contact('end',14,396);event('pointerup',7,396);
+    verify('접촉이 포인터보다 먼저 오는 경우도 중복 없음',saved().length===normal+3 && saved().at(-1).points.at(-1)[0]===396);
+    event('pointerdown',3,410);event('pointerup',3,500,{pointerType:'touch'});event('pointerup',3,413);
+    verify('손 터치 종료 신호가 펜을 가로채지 않음',saved().at(-1).points.at(-1)[0]===413);
+    const recovered=saved().length;
+    event('pointerdown',4,431);contact('start',17,431);
+    event('pointercancel',4,0,{pressure:0});event('lostpointercapture',4,0);
+    contact('move',17,433);contact('end',17,436);
+    verify('포인터 취소 직후 남은 실제 펜 이동과 종료 좌표까지 한 획으로 복구',saved().length===recovered+1 &&
+      saved().at(-1).points.at(-1)[0]===436 && !w.syncBusy());
+    event('pointerdown',5,451);contact('start',18,451);event('pointercancel',5,0,{pressure:0});
+    pen(5,460);contact('end',18,455);
+    verify('취소 뒤 펜 종료를 기다리는 동안에도 같은 번호로 새 획 시작',saved().length===recovered+3 &&
+      saved().at(-1).points.at(-1)[0]===463 && !w.syncBusy());
+    event('pointerdown',6,470);contact('start',19,470);contact('cancel',19,470);event('pointercancel',6,0);
+    verify('두 종류의 취소가 반대로 와도 점 하나만 보존',saved().length===recovered+4 && !w.syncBusy());
+    const undo=$('button[data-tool=undo]');
+    event('pointerdown',7,488);event('pointermove',7,490);event('pointerdown',7,490,{},undo);
+    undo.click();
+    verify('펜 종료가 누락돼도 다음 펜 접촉으로 실행 취소 가능',saved().length===recovered+4 && !w.syncBusy());
+    event('pointerdown',7,491,{timeStamp:100});
+    event('pointerup',7,320,{timeStamp:98});
+    event('pointerup',7,495,{timeStamp:111});
+    verify('같은 번호의 뒤늦은 종료가 새 획을 자르지 않음',saved().at(-1).points.at(-1)[0]===495);
+    let closeStroke;
+    const timeout=w.setTimeout;
+    w.setTimeout=fn=>{closeStroke=fn;return 0;};
+    event('pointerdown',6,501);contact('start',23,501);event('pointercancel',6,0,{pressure:0});
+    w.setTimeout=timeout;
+    closeStroke?.();
+    verify('보조 입력 종료도 없으면 잠금을 정리하고 점을 보존',!w.syncBusy() && saved().at(-1).points[0][0]===501);
+    event('pointerdown',7,580,{button:5});contact('start',16,580);contact('end',16,582);event('pointerup',7,582);
+    verify('펜 뒤쪽 지우개를 스타일러스 보조 입력으로 잘못 그리지 않음',saved().length===recovered+6 && !w.syncBusy());
+    const count=saved().length;
+    event('pointerup',8,510,{pointerType:'touch'});
+    for(let i=0;i<50;i++) pen(3,30+i*4);
+    verify('연속 50획이 독립적으로 저장됨',saved().length===count+50 && !w.syncBusy() && !getErr());
+    w.close();
+  }
+}
+
+{
   section('스티커 직접 확대와 회전');
   const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary'});
   Object.defineProperty(w.navigator,'maxTouchPoints',{value:5});
