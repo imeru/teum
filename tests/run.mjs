@@ -2091,7 +2091,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   pointer('down',100,150,'pen'); pointer('up',500,150,'pen');
   const original=paths()[0];
   $('[data-tool=eraser]').click();
-  ck('지우개에 획과 일부 지우기 표시',$$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기');
+  ck('두 지우개 모드와 필기 한 번에 지우기 표시',$$('.diary-eraser button').map(b=>b.textContent).join('/')==='획 지우기/일부 지우기/필기 한 번에 지우기');
   $('.diary-eraser [data-erase=part]').click();
   pointer('down',300,150); pointer('up',300,150);
   const split=paths();
@@ -2114,6 +2114,47 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const edge=w.diaryStrokeLine({points:[[724,0],[724,700],[724,710]]},2,2);
   ck('경계에서 일부 지우기 후에도 모든 보간 좌표가 지면 안에 있음',edge.length>3&&edge.every(([x,y])=>x<=724&&y<=912));
   ck('두 지우개 런타임 오류 없음',!getErr());
+  w.close();
+}
+
+{
+  section('다이어리 필기 한 번에 지우기');
+  const ds='2026-06-17', key='flowdo.diary.ink.v1:local:day:'+ds;
+  const pen={id:'pen',side:0,at:1,width:2,marker:false,color:'#173864',points:[[20,30],[40,50]]};
+  const marker={...pen,id:'highlighter',side:1,at:2,width:12,marker:true};
+  const star={id:'star',side:0,at:3,emoji:'⭐',size:50,x:50,y:80,angle:45};
+  const {window:w,$,$$,getErr}=boot(baseState({diaryNotes:[{id:'dn:day:'+ds,text:'남겨 둘 메모'}]}),{lastview:'diary'});
+  w.localStorage.setItem(key,JSON.stringify([pen,marker,star]));
+  w.localStorage.setItem('flowdo.diary.ink.v1:local:day:2026-06-18',JSON.stringify([pen]));
+  $('.diary-range').click(); $('.date-picker input').value=ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode=day]').click();
+  const tool=t=>$('button[data-tool='+t+']').click(), saved=()=>JSON.parse(w.localStorage.getItem(key));
+  const paths=()=>$$('.diary-ink path').map(n=>n.outerHTML).join('');
+  const before=paths();
+  tool('eraser'); $('[data-erase=part]').click(); tool('eraser');
+  w.confirm=()=>false;
+  $('[data-clear-ink]').click();
+  ck('취소 시 양쪽 필기와 취소 기록 유지',paths()===before && saved().length===3 && $('[data-tool=undo]').disabled);
+  w.confirm=()=>true;
+  $('[data-clear-ink]').click();
+  ck('펜과 형광펜만 지우고 스티커와 메모 유지',!paths() && JSON.stringify(saved())===JSON.stringify([star]) &&
+    $('.diary-ink text').textContent===star.emoji && $('#diaryNote').value==='남겨 둘 메모');
+  ck('선택한 지우개 모드 유지',!$('.diary-eraser') && $('button[data-tool=eraser]').dataset.erase==='part');
+  tool('eraser');
+  ck('스티커만 남았을 때 버튼 비활성화',$('[data-clear-ink]').disabled);
+  $('.toast-undo').click();
+  ck('알림의 실행 취소 한 번으로 원래 두 획과 순서 복원',paths()===before && $$('.diary-ink path').length===2 &&
+    $('.diary-left .diary-ink').lastElementChild.dataset.id===star.id && $('[data-tool=undo]').disabled);
+  tool('redo');
+  ck('다시 실행 시 필기만 삭제',!paths() && saved().length===1);
+  tool('undo');
+  ck('도구 모음에서도 한 번에 복원',paths()===before);
+  tool('eraser'); $('[data-clear-ink]').click();
+  $('#diaryNext').click();
+  $('.toast-undo').click();
+  ck('이전 알림으로 다른 날짜의 필기가 바뀌지 않음',$$('.diary-ink path').length===1 && !$('.toast-undo'));
+  $('#diaryPrev').click();
+  ck('다시 연 날짜에는 스티커만 남음',!paths() && $('.diary-ink text').textContent===star.emoji && !getErr());
   w.close();
 }
 
@@ -3230,6 +3271,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   await a.sync();
   ck('부분 지우기는 두 조각을 전송하고 취소 한 건으로 보관',row.data.items.filter(x=>x.linear).length===2 && !a.$('[data-tool=undo]').disabled);
+  w.confirm=()=>true;
+  a.$('button[data-tool=eraser]').click();a.$('[data-clear-ink]').click();
+  await a.sync();await b.sync();
+  ck('다른 기기에도 두 조각의 삭제가 반영되고 스티커 유지',b.read().filter(x=>x.deleted).length===2 &&
+    b.read().filter(x=>x.emoji).length===2 && !b.read().some(x=>x.points));
+  a.$('[data-tool=undo]').click();await a.sync();await b.sync();
+  ck('한 번에 지우기 취소도 다른 기기에 반영',b.read().filter(x=>x.linear).length===2);
   row.data.items=row.data.items.map(x=>x.id===pen.id?{id:x.id,deleted:true,updatedAt:x.updatedAt+1}:x);
   row.updated_at='2029-01-01T00:00:00.000Z';
   await a.sync();

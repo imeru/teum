@@ -805,6 +805,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-eraser{width:324px}
 .diary-erase-modes{display:flex;gap:6px}
 .diary-eraser button{width:auto;flex:1;font-weight:550}
+.diary-eraser [data-clear-ink]{width:100%;margin-top:12px;background:#f1efea}
 .diary-eraser-preview{display:grid;place-items:center;height:66px;margin-top:8px;background:linear-gradient(var(--sub),var(--sub)) center/80% 2px no-repeat}
 .diary-eraser-preview i{aspect-ratio:1}
 .diary-decor button{width:100%;min-width:0}

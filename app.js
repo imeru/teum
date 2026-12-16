@@ -2180,6 +2180,7 @@
       <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
       <p>지우개 크기는 슬라이더로 조절합니다. ‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
+      <p>‘필기 한 번에 지우기’는 펼친 양쪽 페이지의 펜과 형광펜 자국만 지웁니다. 같은 화면에서 ‘실행 취소’를 한 번 누르면 모두 복원됩니다.</p>
       <p>필기하거나 지울 때는 글자 선택과 메모 입력이 잠깁니다. 선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
@@ -2281,6 +2282,8 @@
       }
       q('[data-tool=color] i').style.background=marker?diaryPen.marker:diaryPen.pen;
       q('[data-tool=eraser]').dataset.erase=diaryPen.erase;
+      const clear=diaryPen.tool==='eraser' && q('[data-clear-ink]');
+      if(clear) clear.disabled=!q('.diary-ink path[data-id]');
     }
     function refresh(){
       nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
@@ -2525,11 +2528,12 @@
         apply(batch,t==='undo');
       }else if(t==='color') showPalette();
       else if(t==='eraser'){
-        setTool(t);
         const popup=diaryPopup(`<div class="diary-erase-modes"><button data-erase="stroke">획 지우기</button><button data-erase="part">일부 지우기</button></div>
           <div class="diary-eraser-preview" aria-hidden="true"><i></i></div>
           <label class="diary-width">지우개 크기<input data-eraser-size type="range" min="6" max="60" value="${diaryPen.eraserSize}" aria-label="지우개 크기"><output></output></label>
-          ${palmOption()}`,'diary-palette diary-eraser');
+          ${palmOption()}
+          <button data-clear-ink>필기 한 번에 지우기</button>`,'diary-palette diary-eraser');
+        setTool(t);
         const slider=popup.querySelector('[data-eraser-size]');
         const preview=()=>{
           popup.querySelector('.diary-eraser-preview i').style.width=slider.value+'px';
@@ -2542,10 +2546,23 @@
         };
         preview();
         bindPalmOption(popup);
-        popup.querySelectorAll('button').forEach(btn=>{
+        popup.querySelectorAll('[data-erase]').forEach(btn=>{
           btn.setAttribute('aria-pressed',String(btn.dataset.erase===diaryPen.erase));
           btn.onclick=()=>{ diaryPen.erase=btn.dataset.erase; renderTools(); popup.remove(); };
         });
+        popup.querySelector('[data-clear-ink]').onclick=()=>{
+          if(!current()||diaryGesture||!popup.isConnected) return;
+          const batch=[];
+          for(const [id,before] of page.items) if(before.points) batch.push({id,before,after:null});
+          if(!batch.length||!confirm('펼친 양쪽 페이지의 펜과 형광펜 자국을 모두 지울까요?\n스티커와 입력한 메모는 그대로 남습니다.')) return;
+          popup.remove();
+          toast('필기를 모두 지웠습니다.',()=>{
+            // 알림이 떠 있는 동안 새로 쓴 획이나 다른 지면의 작업을 취소하지 않는다.
+            if(!current()||diaryGesture||page.undo[page.undo.length-1]!==batch) return toast('화면이나 필기가 바뀌어 이 알림에서 취소할 수 없습니다.');
+            q('[data-tool=undo]').click();
+          });
+          commit(batch);
+        };
       }
       else if(t==='sticker'){
         const art=Object.entries(diaryArt).map(([id,name])=>`<button data-art="${id}" aria-label="${name} 스티커"><svg aria-hidden="true"><use href="#${id}"></use></svg></button>`).join('');
