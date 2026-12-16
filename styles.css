@@ -781,6 +781,14 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-eraser-ring,.diary-eraser-preview i{border:1px solid #536976;border-radius:50%;background:#fffc;pointer-events:none}
 .diary-eraser-ring{position:absolute;transform:translate(-50%,-50%);z-index:2}
 .diary-tools button[data-erase=part]:after{content:"";position:absolute;right:15%;top:12%;width:7px;height:7px;border:1px dashed currentColor;border-radius:50%}
+.diary-lasso{pointer-events:none;fill:#3777af10;stroke:#236298;stroke-width:1.5;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}
+.diary-tools .diary-lasso-info,.diary-tools .diary-lasso-done,
+.has-lasso .diary-tools :is([data-tool=pen],[data-tool=marker],[data-tool=eraser],[data-tool=sticker]){display:none}
+.has-lasso .diary-lasso-info{display:block;order:1;white-space:nowrap;font-size:14px;color:var(--sub);margin:0 8px}
+.has-lasso .diary-tools [data-tool=color]{order:2;display:flex;justify-content:center;gap:7px;min-width:72px;font-size:14px}
+.has-lasso .diary-tools [data-tool=color]:after{content:"색상"}
+.has-lasso .diary-lasso-done{display:grid;order:3;min-width:44px;color:#286148;font-size:14px;font-weight:650}
+.has-lasso .diary-tools :is([data-tool=undo],[data-tool=redo]){order:4}
 .ink-sync-option{display:flex;align-items:center;gap:8px;cursor:pointer}
 .ink-sync-option input{width:18px;height:18px;accent-color:var(--focus)}
 #inkRetry[hidden]{display:none}
@@ -879,18 +887,21 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
   .diary-memo textarea{font-size:16px}
   .diary-dock{box-shadow:0 -1px 0 #92806c33;background:var(--paper);padding-top:10px}
 }
-@media(max-width:640px){
+@media(max-width:680px){
   .diary-dock{flex-direction:column-reverse;padding-top:0}
   .diary-zoom{position:relative;right:auto}
   .diary-zoom button{min-height:34px}
   .diary-palette,.diary-decor,.diary-sticker-edit{bottom:calc(112px + env(safe-area-inset-bottom));max-height:calc(100% - 125px - env(safe-area-inset-bottom))}
+  .diary-tools{width:min(100%,394px);padding:4px 6px}
+  .diary-tools button{flex:1;min-width:0}
+  .has-lasso .diary-lasso-info{margin:0 3px;font-size:12px}
+}
+@media(max-width:640px){
   .diary .diary-cell{padding:9px 3px;font-size:11px}
   .diary-cell strong{align-self:center;text-align:center}
   .diary-brand span,.diary-actions .diary-expand{display:none}
   .diary-bar{padding-left:12px;padding-right:8px}
   .diary-tabs{width:clamp(146px,48vw,210px);left:44%}
   .diary #diaryToday{width:45px}
-  .diary-tools{width:min(100%,394px);padding:4px 6px}
-  .diary-tools button{flex:1;min-width:0}
   .diary-new button{flex:none}
 }

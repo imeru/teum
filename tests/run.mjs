@@ -2093,7 +2093,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   $('[data-tool=eraser]').click();
   ck('두 지우개 모드와 필기 한 번에 지우기 표시',$('#diaryClearLabel').textContent==='필기 한 번에 지우기' &&
     $$('.diary-eraser button').map(b=>b.textContent).join('/')==='완료/획 지우기/일부 지우기/왼쪽 페이지/오른쪽 페이지/전체');
-  $('.diary-eraser [data-erase=part]').click();
+  const panel=$('.diary-eraser');
+  for(const mode of ['part','stroke','part']){
+    panel.querySelector('[data-erase='+mode+']').click();
+    ck(mode+' 선택 후 같은 지우개 창에서 설정 계속',panel.isConnected && $('.diary-eraser')===panel &&
+      $$('.diary-erase-modes [aria-pressed=true]').length===1 &&
+      $('.diary-erase-modes [aria-pressed=true]').dataset.erase===mode && $('button[data-tool=eraser]').dataset.erase===mode);
+  }
+  panel.querySelector('.diary-tool-done').click();
+  ck('완료하면 일부 지우기 상태로 창만 닫힘',!$('.diary-popup') && $('.diary').dataset.tool==='eraser' && !w.syncBusy());
   pointer('down',300,150); pointer('up',300,150);
   const split=paths();
   ck('기본 손가락 필기가 꺼져 있어도 가운데만 지움',split.length===2 && split[0].startsWith('M100,150L28') && split[1].startsWith('M31') && split[1].endsWith('L500,150'));
@@ -2133,7 +2141,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const clear=side=>$('[data-clear-ink="'+side+'"]');
   const paths=()=>$$('.diary-ink path').map(n=>n.outerHTML).join('');
   const before=paths();
-  tool('eraser'); $('[data-erase=part]').click(); tool('eraser');
+  tool('eraser'); $('[data-erase=part]').click(); $('.diary-tool-done').click(); tool('eraser');
+  ck('지우개를 다시 열면 일부 지우기가 선택됨',$('.diary-erase-modes [aria-pressed=true]').dataset.erase==='part');
   w.confirm=()=>false;
   clear('all').click();
   ck('취소 시 양쪽 필기와 취소 기록 유지',paths()===before && saved().length===3 && $('[data-tool=undo]').disabled);
@@ -2221,6 +2230,79 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     ink().join()==='M100,200L278.75,200,M321.25,200L500,200');
   tool('undo');
   ck('지우개 크기 변경 후에도 원본 복원',ink()[0]===original && !getErr());
+  w.close();
+}
+
+{
+  section('올가미로 손글씨 선택, 색 변경과 이동');
+  const ds='2026-06-17', key='flowdo.diary.ink.v1:local:day:'+ds;
+  const {window:w,$,$$,getErr}=boot(baseState(),{lastview:'diary',ipad:true,penSettings:{colors:'["#af7123"]'}});
+  const pen={id:'pen',side:0,at:1,width:2,marker:false,linear:true,color:'#173864',points:[[100,100],[120,110]],pressures:[.4,.7]};
+  const dot={...pen,id:'dot',at:2,points:[[105,120]],pressures:[.3],engine:'perfect-freehand'};
+  const high={id:'high',side:0,at:3,width:12,marker:true,color:'#f8d439',points:[[100,130],[120,130]]};
+  const across={...pen,id:'across',at:4,points:[[110,90],[170,90]]};
+  const sticker={id:'star',side:0,at:5,emoji:'⭐',x:110,y:110,size:38,angle:0};
+  const right={...pen,id:'other',at:6,side:1};
+  const initial=[pen,dot,high,across,sticker,right];
+  ck('면적 없는 대각선은 위의 점을 선택하지 않음',
+    !w.diaryLassoIds(initial,0,[[85,100],[105,120],[125,140]]).length);
+  const notch=[[50,50],[100,50],[100,100],[130,100],[130,50],[200,50],[200,180],[50,180]];
+  ck('오목한 올가미 밖을 가로지르는 선과 빈 구역의 점 제외',
+    w.diaryLassoIds([{...pen,points:[[70,80],[170,80]]},{...dot,points:[[115,70]]},high],0,notch).join()==='high');
+  w.localStorage.setItem(key,JSON.stringify(initial));
+  $('.diary-range').click(); $('.date-picker input').value=ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode=day]').click();
+  const tool=t=>$('button[data-tool='+t+']').click(), saved=()=>JSON.parse(w.localStorage.getItem(key));
+  const layers=$$('.diary-ink');
+  layers.forEach((layer,i)=>layer.getBoundingClientRect=()=>new w.DOMRect(i*724,0,724,912));
+  const trace=(points,side=0,kind='pen',end='up')=>points.forEach(([x,y],i)=>{
+    const type=i===0?'down':i===points.length-1?end:'move';
+    const e=new w.MouseEvent('pointer'+type,{bubbles:true,cancelable:true,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerId:{value:2},pointerType:{value:kind}});
+    layers[side].dispatchEvent(e);
+  });
+  const loop=[[80,75],[140,75],[140,145],[80,145],[80,75]];
+  tool('lasso');
+  trace(loop,0,'touch'); trace(loop,0,'pen','cancel');
+  ck('펜 전용에서 손 터치와 취소된 올가미 무시',!$('.diary-lasso') && !w.syncBusy() && $('[data-tool=undo]').disabled);
+  trace(loop);
+  ck('같은 지면에서 완전히 둘러싼 펜, 점, 형광펜만 선택',
+    $$('.diary-ink .chosen').map(n=>n.dataset.id).join()==='pen,dot,high' && $('.diary-lasso-info').textContent==='3획 선택');
+  ck('선택만으로 저장과 실행 취소 기록을 변경하지 않음',JSON.stringify(saved())===JSON.stringify(initial) && $('[data-tool=undo]').disabled);
+  tool('color');
+  ck('선택 색상은 기본색, 저장한 색, 직접 선택을 제공하고 굵기는 유지',
+    $$('.diary-popup [data-color]').length===13 && $('.diary-popup input[type=color]') && !$('[data-width]') &&
+    $('.diary-tool-done').textContent==='닫기' && !$('.diary-colors [aria-pressed=true]'));
+  $('[data-color="#af7123"]').click(); $('.diary-tool-done').click();
+  ck('선택한 세 획의 색을 함께 변경하며 필압과 형광펜 투명도 유지',saved().slice(0,3).every(v=>v.color==='#af7123') &&
+    $('[data-id=pen]').getAttribute('fill')==='#af7123' && $('[data-id=high]').getAttribute('opacity')==='0.45' &&
+    !w.localStorage.getItem('flowdo.diary.penColor') && JSON.stringify(saved().slice(3))===JSON.stringify(initial.slice(3)));
+  const colored=JSON.stringify(saved()), originalSvg=layers.map(n=>n.innerHTML);
+  trace([[110,110],[190,150],[200,160]],0,'pen','cancel');
+  ck('이동 취소 시 미리보기 제거, 원본과 선택 유지',JSON.stringify(saved())===colored &&
+    layers.every((n,i)=>n.innerHTML===originalSvg[i]) && $('.diary.has-lasso'));
+  trace([[110,110],[190,150],[200,160]]);
+  const moved=saved();
+  ck('묶음 이동 후 간격, 점과 필압 정보 유지',JSON.stringify(moved[0].points)==='[[190,150],[210,160]]' &&
+    moved[1].points[0].join()==='195,170' && moved[1].engine===dot.engine && moved[0].pressures.join()===pen.pressures.join() &&
+    JSON.stringify(moved.slice(3))===JSON.stringify(initial.slice(3)));
+  trace([[200,160],[924,160]]);
+  ck('좌우 페이지 사이에서 선택한 획만 이동',saved().slice(0,3).every(v=>v.side===1) && $$('.diary-right .chosen').length===3 &&
+    $('.diary-left .diary-ink text') && $('.diary-right rect.diary-lasso'));
+  tool('undo'); tool('undo');
+  ck('드래그마다 한 번에 복원',saved().slice(0,3).every((v,i)=>v.side===0 && v.color==='#af7123' &&
+    JSON.stringify(v.points)===JSON.stringify(initial[i].points)) && !$('.diary-lasso'));
+  tool('undo');
+  ck('색 변경 한 번 취소하면 원래의 각 색 복원',saved()[0].color===pen.color && saved()[2].color===high.color && $('[data-tool=undo]').disabled);
+  tool('redo');tool('redo');tool('redo');
+  ck('다시 실행 후 선택한 펜과 형광펜만 반대 지면에 복원',saved().slice(0,3).every(v=>v.color==='#af7123'&&v.side===1));
+  trace([[890,130],[960,130],[960,200],[890,200],[890,130]],1);
+  trace([[924,160],[1450,920]],1);
+  ck('가장자리에 닿아도 묶음을 찌그러뜨리지 않고 백업 가능',saved()[0].points[1][0]-saved()[0].points[0][0]===20 &&
+    w.diaryBackupRows({format:'teum.diary.ink.v1',rows:saved().map(value=>({key:'day:'+ds,value}))},['⭐'])?.length===6);
+  $('.diary-lasso-done').click();
+  ck('완료로 선택을 풀면 필기 도구 복원',!$('.diary-lasso,.diary-ink .chosen,.diary.has-lasso') &&
+    $('[data-tool=color]').title==='색상과 굵기' && !w.syncBusy() && !getErr());
   w.close();
 }
 
@@ -3340,6 +3422,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   a.$('.date-picker input').dispatchEvent(new w.Event('change'));
   const layer=a.$('.diary-ink');
   layer.getBoundingClientRect=()=>new w.DOMRect(0,0,724,912);
+  a.$('button[data-tool=lasso]').click();
+  for(const [type,x,y] of [['down',80,70],['move',520,70],['move',520,130],['up',80,130]]){
+    const ev=new w.MouseEvent('pointer'+type,{bubbles:true,button:0,clientX:x,clientY:y});
+    Object.defineProperties(ev,{pointerId:{value:7},pointerType:{value:'pen'}});
+    layer.dispatchEvent(ev);
+  }
+  a.$('button[data-tool=color]').click();
+  const picker=a.$('.diary-popup input[type=color]');
+  picker.value='#c65c20'; picker.dispatchEvent(new w.Event('change'));
+  a.$('.diary-tool-done').click(); a.$('.diary-lasso-done').click();
+  await a.sync();await b.sync();
+  ck('올가미로 직접 고른 색이 기존 획 ID로 동기화',b.read().some(x=>x.id===pen.id && x.color==='#c65c20') && b.read().length===3);
+  a.$('[data-tool=undo]').click();await a.sync();await b.sync();
+  ck('올가미 색 변경 취소도 다른 기기에 반영',b.read().some(x=>x.id===pen.id && x.color===pen.color));
   a.$('[data-tool=eraser]').click();a.$('.diary-eraser [data-erase=stroke]').click();
   for(const type of ['pointerdown','pointerup']){
     const ev=new w.MouseEvent(type,{bubbles:true,button:0,clientX:200,clientY:100});

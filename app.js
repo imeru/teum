@@ -1026,7 +1026,7 @@
   const diaryModes={month:'월간',week:'주간',day:'일간'};
   const lastDiaryMode=localStorage.getItem('flowdo.diaryMode');
   let diaryMode=Object.prototype.hasOwnProperty.call(diaryModes,lastDiaryMode)?lastDiaryMode:'week';
-  const diaryTools={select:'선택 및 이동',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
+  const diaryTools={select:'선택 및 이동',lasso:'올가미',pen:'펜',marker:'형광펜',eraser:'지우개',color:'색상과 굵기',sticker:'스티커',undo:'실행 취소',redo:'다시 실행'};
   function penSetting(key,fallback,min,max){
     const n=Number(localStorage.getItem('flowdo.diary.'+key));
     return n>=min&&n<=max?n:fallback;
@@ -1067,7 +1067,7 @@
   };
   const diaryEmoji=Object.values(diaryEmojiGroups).flat();
   const isInkTool=(tool=diaryPen.tool)=>tool==='pen'||tool==='marker';
-  const isWriting=(tool=diaryPen.tool)=>isInkTool(tool)||tool==='eraser';
+  const isWriting=(tool=diaryPen.tool)=>isInkTool(tool)||tool==='eraser'||tool==='lasso';
   function diaryTextLocked(node){
     const target=node?.nodeType===1?node:node?.parentElement;
     return target?.closest('.diary.writing') && !target.closest('.diary-popup');
@@ -1151,6 +1151,7 @@
       </div></div>
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
         ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
+        <span class="diary-lasso-info" role="status"></span><button class="diary-lasso-done">완료</button>
       </div><div class="diary-zoom" role="group" aria-label="지면 확대와 축소">
         <button class="diary-zoom-out" aria-label="지면 축소">−</button>
         <button class="diary-zoom-reset" aria-label="원래 크기로 보기">100%</button>
@@ -1303,7 +1304,7 @@
       }
     },true);
     book.addEventListener('click',e=>{
-      if((e.detail!==0&&blocked.delete(control(e))) || (diaryGesture?.kind==='pen'&&isWriting())){
+      if((e.detail!==0&&blocked.delete(control(e))) || (diaryGesture?.kind==='pen'&&isWriting()) || diaryGesture?.tool==='lasso'){
         reject(e); return;
       }
       if(e.target.closest('.diary-popup,.diary-ink')) return;
@@ -2187,11 +2188,12 @@
     diaryPopup(`<h2>필기 사용법</h2>
       <p>‘완료’나 같은 도구를 다시 누르면 설정창만 닫힙니다. 필기를 끝내고 메모를 편집하려면 ‘선택 및 이동’을 누르세요.</p>
       <p>iPad에서는 필기 도구가 기본으로 화면 위에 표시됩니다. 다이어리 메뉴에서 위아래로 옮기면 이 브라우저가 위치를 기억합니다.</p>
+      <p>‘올가미’로 손글씨를 둘러싸세요. 점선 안을 끌어 옮기거나 ‘색상’을 눌러 선택한 획의 색을 바꿀 수 있습니다. 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
       <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
-      <p>지우개 크기는 슬라이더로 조절합니다. ‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
+      <p>‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 방식을 고르고 슬라이더로 크기를 조절한 뒤 ‘완료’를 누르세요. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
       <p>‘필기 한 번에 지우기’에서 왼쪽 페이지(일정), 오른쪽 페이지(목표와 메모), 전체 중 하나를 고르세요. 선택한 범위의 펜과 형광펜 자국만 지웁니다. 같은 화면에서 ‘실행 취소’를 한 번 누르면 복원됩니다.</p>
       <p>필기하거나 지울 때는 글자 선택과 메모 입력이 잠깁니다. 선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
@@ -2210,7 +2212,7 @@
     const buttons=[...book.querySelectorAll('[data-tool]')];
     const status=el('<button class="diary-retry">필기 저장 다시 시도</button>');
     book.appendChild(status);
-    let pendingSticker='', selected='', marker=diaryPen.tool==='marker', lastPen=null;
+    let pendingSticker='', selected='', marker=diaryPen.tool==='marker', lastPen=null, lasso=null;
     if(diaryPen.tool==='sticker') diaryPen.tool='select';
     const page=unsavedInk.get(key) || (diaryPage?.key===key && diaryPage.ready ? diaryPage :
       {key,items:new Map(),gone:new Map(),dirty:new Map(),undo:[],redo:[],ready:false});
@@ -2294,17 +2296,23 @@
       book.classList.toggle('pen-only',diaryPen.penOnly);
       for(const b of buttons){
         const t=b.dataset.tool;
-        if(['select','pen','marker','eraser','sticker'].includes(t)) b.setAttribute('aria-pressed',String(t===diaryPen.tool));
+        if(['select','lasso','pen','marker','eraser','sticker'].includes(t)) b.setAttribute('aria-pressed',String(t===diaryPen.tool));
         b.disabled=!page.ready || ((t==='undo'||t==='redo')&&!page[t].length);
       }
-      q('[data-tool=color] i').style.background=marker?diaryPen.marker:diaryPen.pen;
+      const color=q('[data-tool=color]');
+      color.title=lasso?'선택한 필기 색상':diaryTools.color;
+      color.setAttribute('aria-label',color.title);
+      color.querySelector('i').style.background=lasso?page.items.get(lasso.ids[0]).color:marker?diaryPen.marker:diaryPen.pen;
       q('[data-tool=eraser]').dataset.erase=diaryPen.erase;
+      for(const btn of book.querySelectorAll('.diary-erase-modes button'))
+        btn.setAttribute('aria-pressed',String(btn.dataset.erase===diaryPen.erase));
       if(diaryPen.tool==='eraser') for(const btn of book.querySelectorAll('[data-clear-ink]')){
         const side=btn.dataset.clearInk;
         btn.disabled=!(side==='all'?book:layers[side]).querySelector('.diary-ink path[data-id]');
       }
     }
     function refresh(){
+      clearLasso();
       nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
       [...page.items.values()].sort((a,b)=>a.at-b.at || a.id.localeCompare(b.id)).forEach(paint);
       renderTools();
@@ -2353,8 +2361,8 @@
         changes.push({id:step.id,value:value||page.gone.get(step.id),photo:Boolean((source||previous)?.image)});
       }
       saveDiaryInk(page,changes);
-      // 지운 획을 되살릴 때만 그리기 순서를 복원한다. 평소에는 수정한 획만 갱신한다.
-      if(reverse && batch.some(step=>!step.after)) refresh();
+      // 삭제 복원과 지면 간 이동은 그린 순서까지 복구한다.
+      if(batch.some(s=>(reverse&&!s.after) || (s.before&&s.after&&s.before.side!==s.after.side))) refresh();
       else renderTools();
     }
     function commit(batch){
@@ -2387,25 +2395,26 @@
       return popup;
     }
     function showPalette(){
-      const colors=marker?{
+      const colors=marker&&!lasso?{
         노랑:'#f8d439',살구:'#ffb36b',산호:'#ef9384',분홍:'#f894bf',보라:'#bd99ed',파랑:'#88bbef',
         하늘:'#6fd6f5',민트:'#5ad9cf',초록:'#89c9aa',연두:'#b6dc69',라임:'#e4ef66',회색:'#a8b6c4'
       }:{
         검정:'#191b21',남색:'#173864',파랑:'#264dbe',청록:'#097b82',초록:'#37785a',보라:'#805183',
         회색:'#677180',갈색:'#79553f',적갈색:'#ad483c',빨강:'#d33342',분홍:'#cc477d',주황:'#d57220'
       };
-      const tool=marker?'marker':'pen', widthKey=marker?'markerWidth':'width';
+      const tool=lasso?'color':marker?'marker':'pen', widthKey=marker?'markerWidth':'width';
       const swatch=(color,name)=>`<button aria-label="${name}" data-color="${color}"><i style="background:${color}"></i></button>`;
       let saved=savedPenColors();
-      const sample=marker?null:diaryPenSample(lastPen);
-      const popup=toolPopup(tool,`<div class="diary-colors" role="group" aria-label="기본 색상">${Object.entries(colors).map(([name,c])=>swatch(c,name)).join('')}</div>
+      const palette=`<div class="diary-colors" role="group" aria-label="기본 색상">${Object.entries(colors).map(([name,c])=>swatch(c,name)).join('')}</div>
         <div class="diary-custom-color"><label><input type="color" aria-label="직접 색상 선택">직접 선택</label><button data-save-color></button></div>
-        <div class="diary-saved-colors"><small>저장한 색</small><div class="diary-colors" role="group" aria-label="저장한 색"></div></div>
+        <div class="diary-saved-colors"><small>저장한 색</small><div class="diary-colors" role="group" aria-label="저장한 색"></div></div>`;
+      const popup=toolPopup(tool,lasso?palette:palette+`
         ${marker?'<div class="diary-marker-preview"><i></i></div>':'<svg class="diary-pen-preview" viewBox="0 0 120 42" aria-label="필기 미리보기"><path/></svg>'}
         <label class="diary-width">${marker?'형광펜':'펜'} 굵기<input data-width type="range" min="${marker?4:1}" max="${marker?32:10}" step="${marker ? .5 : .1}" value="${diaryPen[widthKey]}" aria-label="${marker?'형광펜':'펜'} 굵기"><output></output></label>
         <label><input type="checkbox" data-finger ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>
         ${marker?'':`<label><input type="checkbox" data-pressure ${diaryPen.pressure?'checked':''}> 펜 필압에 따라 굵기 조절</label>`}
         ${palmOption()}`,'diary-palette diary-pen-options');
+      const sample=marker||lasso?null:diaryPenSample(lastPen);
       const slider=popup.querySelector('[data-width]');
       function preview(){
         const width=diaryPen[widthKey];
@@ -2426,33 +2435,53 @@
         favorites.hidden=!saved.length;
         favorites.querySelector('.diary-colors').innerHTML=saved.map(c=>swatch(c,'저장한 색 '+c)).join('');
       }
+      const activeColor=()=>lasso?page.items.get(lasso.ids[0]).color:diaryPen[tool];
       function update(){
-        const color=diaryPen[tool];
+        const color=activeColor();
         if(picker.value!==color) picker.value=color;
         saveColor.textContent=saved.includes(color)?'저장 해제':'색상 저장';
-        for(const b of popup.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed',String(b.dataset.color===color));
+        const mixed=lasso&&lasso.ids.some(id=>page.items.get(id).color!==color);
+        for(const b of popup.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed',String(!mixed&&b.dataset.color===color));
         q('[data-tool=color] i').style.background=color;
-        preview();
+        if(!lasso) preview();
       }
       function choose(color){
-        if(!validDiaryColor(color)||color===diaryPen[tool]) return;
-        diaryPen[tool]=color;
-        savePenSetting(tool+'Color',color);
+        if(!validDiaryColor(color)||!popup.isConnected||!current()) return;
+        if(lasso){
+          const batch=[];
+          for(const id of lasso.ids){
+            const before=page.items.get(id);
+            if(before.color!==color) batch.push({id,before,after:{...before,color}});
+          }
+          commit(batch);
+        }else{
+          if(color===diaryPen[tool]) return;
+          diaryPen[tool]=color;
+          savePenSetting(tool+'Color',color);
+        }
         update();
       }
       popup.onclick=e=>{
         const button=e.target.closest('[data-color]');
         if(button) choose(button.dataset.color);
       };
-      picker.oninput=picker.onchange=()=>choose(picker.value);
+      picker.onchange=()=>choose(picker.value);
+      if(!lasso) picker.oninput=picker.onchange;
       saveColor.onclick=()=>{
-        const color=diaryPen[tool];
+        const color=activeColor();
         const next=saved.includes(color)?saved.filter(c=>c!==color):[color,...saved];
         if(!savePenSetting('colors',JSON.stringify(next))) return;
         saved=next;
         renderSaved();
         update();
       };
+      renderSaved();
+      if(lasso){
+        popup.querySelector('strong').textContent='선택한 필기 색상';
+        popup.querySelector('.diary-tool-done').textContent='닫기';
+        update();
+        return;
+      }
       slider.oninput=slider.onchange=()=>{
         diaryPen[widthKey]=slider.valueAsNumber;
         preview();
@@ -2465,7 +2494,6 @@
         preview();
       };
       setTool(tool);
-      renderSaved();
       update();
     }
     function palmOption(){
@@ -2556,6 +2584,7 @@
     },true);
     buttons.forEach(b=>b.onclick=()=>{
       const t=b.dataset.tool;
+      if(t!=='color') clearLasso();
       if(t==='undo'||t==='redo'){
         const batch=page[t].pop();
         if(!batch) return;
@@ -2584,10 +2613,10 @@
         };
         preview();
         bindPalmOption(popup);
-        popup.querySelectorAll('[data-erase]').forEach(btn=>{
-          btn.setAttribute('aria-pressed',String(btn.dataset.erase===diaryPen.erase));
-          btn.onclick=()=>{ diaryPen.erase=btn.dataset.erase; renderTools(); popup.remove(); };
-        });
+        for(const btn of popup.querySelectorAll('[data-erase]')) btn.onclick=()=>{
+          diaryPen.erase=btn.dataset.erase;
+          renderTools();
+        };
         popup.querySelectorAll('[data-clear-ink]').forEach(btn=>btn.onclick=()=>{
           if(!current()||diaryGesture||!popup.isConnected) return;
           const side=btn.dataset.clearInk, target=side==='all'?'양쪽 페이지':btn.textContent;
@@ -2643,6 +2672,93 @@
       }else if((t==='pen'||t==='marker')&&t===diaryPen.tool) showPalette();
       else setTool(t);
     });
+    function clearLasso(){
+      if(!lasso) return;
+      q('[data-panel=color]')?.remove();
+      lasso.frame.remove();
+      for(const id of lasso.ids) nodes.get(id)?.classList.remove('chosen');
+      lasso=null;
+      book.classList.remove('has-lasso');
+      q('.diary-lasso-info').textContent='';
+      renderTools();
+    }
+    q('.diary-lasso-done').onclick=clearLasso;
+    function showLasso(ids,side){
+      const box=diaryInkBounds(ids.map(id=>page.items.get(id)));
+      const frame=document.createElementNS(svgNS,'rect');
+      frame.classList.add('diary-lasso');
+      frame.setAttribute('x',box.left-6); frame.setAttribute('y',box.top-6);
+      frame.setAttribute('width',box.right-box.left+12); frame.setAttribute('height',box.bottom-box.top+12);
+      frame.setAttribute('rx',4);
+      layers[side].appendChild(frame);
+      for(const id of ids) nodes.get(id).classList.add('chosen');
+      lasso={ids,side,box,frame};
+      book.classList.add('has-lasso');
+      q('.diary-lasso-info').textContent=ids.length+'획 선택';
+      renderTools();
+    }
+    function startLasso(g){
+      const [x,y]=g.start, box=lasso?.box;
+      if(lasso?.side===g.side && x>=box.left-6 && x<=box.right+6 && y>=box.top-6 && y<=box.bottom+6){
+        g.rects=layers.map(layer=>layer.getBoundingClientRect());
+        g.drag=[...lasso.ids.map(id=>nodes.get(id)),lasso.frame];
+        return;
+      }
+      clearLasso();
+      g.loop=[g.start];
+      g.outline=document.createElementNS(svgNS,'polygon');
+      g.outline.classList.add('diary-lasso');
+      layers[g.side].appendChild(g.outline);
+    }
+    function moveLasso(g,e,samples){
+      if(g.loop){
+        for(const p of [...samples,e]){
+          const next=diaryPoint(g.rect,p.clientX,p.clientY), last=g.loop[g.loop.length-1];
+          if(Math.hypot(next[0]-last[0],next[1]-last[1])>=1) g.loop.push(next);
+        }
+        g.outline.setAttribute('points',g.loop.join(' '));
+        return;
+      }
+      // 월간의 양쪽 지면은 폭이 다르다. 옮긴 뒤에도 화면에서 보이는 글자 크기를 유지한다.
+      const other=1-g.side, r=g.rects[other], b=lasso.box;
+      const fits=r.width>0 && r.height>0 && (b.right-b.left)*g.rect.width<=724*r.width && (b.bottom-b.top)*g.rect.height<=912*r.height;
+      const side=fits && e.clientX>=r.left && e.clientX<=r.right && e.clientY>=r.top && e.clientY<=r.bottom?other:g.side;
+      const rect=g.rects[side], p=diaryPoint(rect,e.clientX,e.clientY,100);
+      g.shift=diaryLassoMove(b,g.start,p,g.rect.width/rect.width,g.rect.height/rect.height);
+      const {sx,sy,dx,dy}=g.shift;
+      g.to=side;
+      if(side!==g.side) g.crossed=true;
+      for(const node of g.drag){
+        if(node.parentNode!==layers[side]) layers[side].appendChild(node);
+        node.setAttribute('transform',`translate(${dx} ${dy}) scale(${sx} ${sy})`);
+      }
+    }
+    function finishLasso(g,done){
+      if(g.loop){
+        g.outline.remove();
+        if(!done||g.loop.length<3) return;
+        const ids=diaryLassoIds(page.items.values(),g.side,g.loop);
+        if(ids.length) showLasso(ids,g.side);
+        else toast('선택된 필기가 없습니다. 획 전체를 둘러싸세요.');
+        return;
+      }
+      for(const node of g.drag) node.removeAttribute('transform');
+      const {ids,side}=lasso;
+      if(!done || !g.shift || (side===g.to && !g.shift.dx && !g.shift.dy)){
+        if(g.crossed){ refresh(); showLasso(ids,side); }
+        return;
+      }
+      const {sx,sy,dx,dy}=g.shift;
+      const batch=ids.map(id=>{
+        const before=page.items.get(id);
+        const points=before.points.map(([x,y])=>[Math.round((x*sx+dx)*100)/100,Math.round((y*sy+dy)*100)/100]);
+        return {id,before,after:{...before,side:g.to,points}};
+      });
+      clearLasso();
+      commit(batch);
+      if(g.crossed && g.to===side) refresh();
+      showLasso(ids,g.to);
+    }
     function capturePointer(layer,id){
       if(id==null) return;
       // iPad가 이미 취소한 포인터여도 나머지 입력의 처리를 막지 않는다.
@@ -2657,7 +2773,7 @@
       if(!rect.width||!rect.height) return;
       const prior=diaryGesture;
       if(prior){
-        if(e.pointerType!=='pen'||prior.kind!=='pen'||(!prior.draft&&prior.tool!=='eraser')) return;
+        if(e.pointerType!=='pen'||prior.kind!=='pen'||!isWriting(prior.tool)) return;
         // 한 번의 펜 접촉이 두 API에서 서로 다른 순서로 올 수 있다. 같은 시작점에서만 합친다.
         if(prior.draft && prior.side===side && prior.tool===tool &&
            Math.hypot(e.clientX-prior.px,e.clientY-prior.py)<=2){
@@ -2676,7 +2792,7 @@
         finishGesture(prior,false);
       }
       // 확대하면 원본 좌표의 반올림 오차도 커지므로 펜은 보정점과 같은 소수 둘째 자리로 기록한다.
-      const point=diaryPoint(rect,e.clientX,e.clientY,tool==='pen'?100:10);
+      const point=diaryPoint(rect,e.clientX,e.clientY,tool==='pen'||tool==='lasso'?100:10);
       const [x,y]=point;
       const before=page.items.get(e.target.dataset.id);
       if(tool==='select'&&!before?.emoji) return;
@@ -2696,7 +2812,8 @@
         g.contact=e.pressure>0;
         g.outside=ev=>ev.type==='pointermove'?move(ev):up(ev);
       }
-      if(tool==='eraser'){ startErase(g,e); return; }
+      if(tool==='lasso'){ startLasso(g); return; }
+      if(tool==='eraser'){ clearLasso(); startErase(g,e); return; }
       if(tool==='select'){ g.before=before; g.item={...before}; paint(g.item); return; }
       // 같은 밀리초에 시작한 획도 다시 불러올 때 그린 순서가 바뀌지 않게 한다.
       const at=page.lastAt=Math.max(Date.now(),(page.lastAt||0)+1);
@@ -2984,6 +3101,7 @@
       }
       const g=diaryGesture;
       if(!matchesPointer(g,e)) return;
+      if(g.tool==='lasso'){ moveLasso(g,e,samples); return; }
       if(g.tool==='eraser'){
         for(const sample of samples) erase(g,sample);
         erase(g,e);
@@ -3030,6 +3148,7 @@
       diaryGesture=null;
       ring.hidden=true;
       if(page.incoming) queueMicrotask(receivePending);
+      if(g.tool==='lasso'){ finishLasso(g,done); return; }
       if(g.draft){
         if(g.frame!=null) cancelAnimationFrame(g.frame);
         g.draft.remove();

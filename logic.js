@@ -332,6 +332,50 @@ function diaryPoint(rect,x,y,units=10){
   const scale=(n,span,size)=>Math.round(Math.min(size,Math.max(0,n*size/span))*units)/units;
   return [scale(x-rect.left,rect.width,724),scale(y-rect.top,rect.height,912)];
 }
+// 올가미의 끝은 시작점에 연결한다. 점 하나짜리 획도 포함하고 경계에 걸친 긴 획은 남겨 둔다.
+function diaryLassoIds(items,side,loop){
+  if(loop.length<3) return [];
+  let left=724,right=0,top=912,bottom=0;
+  for(const [x,y] of loop){
+    left=Math.min(left,x); right=Math.max(right,x);
+    top=Math.min(top,y); bottom=Math.max(bottom,y);
+  }
+  const cross=([a,b],[c,d],[x,y])=>(c-a)*(y-b)-(d-b)*(x-a);
+  if(left===right||top===bottom||loop.every(p=>cross(loop[0],loop[1],p)===0)) return [];
+  function inside(p,i,points){
+    const [x,y]=p;
+    if(x<left||x>right||y<top||y>bottom) return false;
+    let odd=false, boundary=false;
+    const prev=points[i-1];
+    for(let j=0,k=loop.length-1;j<loop.length;k=j++){
+      const a=loop[k], b=loop[j], turn=cross(a,b,p);
+      // 오목한 경계를 가로질러 두 표본 사이가 바깥으로 나간 경우도 제외한다.
+      if(prev && turn*cross(a,b,prev)<0 && cross(prev,p,a)*cross(prev,p,b)<0) return false;
+      if(!turn && (x-a[0])*(x-b[0])<=0 && (y-a[1])*(y-b[1])<=0) boundary=true;
+      if((a[1]>y)!==(b[1]>y) && (turn>0)===(b[1]>a[1])) odd=!odd;
+    }
+    return odd||boundary;
+  }
+  const ids=[];
+  for(const item of items) if(item.side===side && item.points?.every(inside)) ids.push(item.id);
+  return ids;
+}
+function diaryInkBounds(strokes){
+  let left=724,right=0,top=912,bottom=0;
+  for(const {points,width} of strokes){
+    const r=width/2;
+    for(const [x,y] of points){
+      left=Math.min(left,x-r); right=Math.max(right,x+r);
+      top=Math.min(top,y-r); bottom=Math.max(bottom,y+r);
+    }
+  }
+  return {left:Math.max(0,left),right:Math.min(724,right),top:Math.max(0,top),bottom:Math.min(912,bottom)};
+}
+// 한 묶음에 같은 이동량을 적용해 가장자리에서도 글자 간격을 보존한다.
+function diaryLassoMove(box,start,point,sx=1,sy=1){
+  const shift=(i,min,max,size,scale)=>Math.max(-min*scale,Math.min(size-max*scale,point[i]-start[i]*scale));
+  return {sx,sy,dx:shift(0,box.left,box.right,724,sx),dy:shift(1,box.top,box.bottom,912,sy)};
+}
 // 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.
 function diaryFingerPair([x1,y1],[x2,y2]){
   return {x:(x1+x2)/2,y:(y1+y2)/2,distance:Math.max(1,Math.hypot(x2-x1,y2-y1)),angle:Math.atan2(y2-y1,x2-x1)};
