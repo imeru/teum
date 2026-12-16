@@ -3073,6 +3073,55 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 }
 
 {
+  section('설정에서 마지막 업데이트와 최신 배포 확인');
+  const instant='2026-12-31T18:05:00.000Z';
+  const files=siteFiles(undefined,new Date(instant));
+  const deployed=JSON.parse(files.get('update.json'));
+  const repeated=siteFiles(undefined,new Date('2027-01-02T01:27:00Z'));
+  const later=JSON.parse(repeated.get('update.json'));
+  ck('배포 시각만 달라지면 캐시와 파일 식별자 유지',later.updatedAt!==deployed.updatedAt && later.build===deployed.build &&
+    repeated.get('service-worker.js')===files.get('service-worker.js') && files.get('service-worker.js').includes(deployed.build));
+  const {window:w,$,getErr}=boot(baseState(),{html:files.get('index.html')});
+  let remote=later, requests=0, url, options;
+  w.fetch=async(path,opts)=>{
+    requests++;url=path;options=opts;
+    if(!remote) throw Error('연결 끊김');
+    return {ok:true,json:async()=>remote};
+  };
+  $('.nav[data-view=settings]').click();
+  const status=()=>$('#appUpdateStatus').textContent, button=$('#checkAppUpdate');
+  const date=$('#appUpdated').textContent;
+  ck('기기 시간대와 관계없이 한국 날짜와 시각으로 표시',date.replace(/\s/g,'')==='2027.01.01.03:05(한국시간)' &&
+    $('#appUpdated').dateTime===instant && deployed.updatedAt===instant);
+  await sleep(0);
+  ck('설정 진입 시 캐시를 우회하고 내용이 같으면 최신으로 판정',requests===1 && url.startsWith('update.json?') &&
+    options.cache==='no-store' && status()==='최신 업데이트가 적용되었습니다.' && !button.disabled);
+  remote=null;
+  await button.onclick();
+  ck('연결 실패 시 현재 배포 날짜를 보존하고 재시도 허용',status().includes('확인할 수 없습니다') &&
+    $('#appUpdated').textContent===date && !button.disabled);
+  Object.defineProperty(w.navigator,'onLine',{value:false,configurable:true});
+  await button.onclick();
+  ck('오프라인에서는 최신으로 잘못 표시하지 않음',status().includes('오프라인') && $('#appUpdated').textContent===date);
+  delete w.navigator.onLine;
+  remote={build:'broken'};
+  await button.onclick();
+  ck('비정상 응답으로 최신 여부를 단정하지 않음',status().includes('확인할 수 없습니다') && button.textContent==='업데이트 확인');
+  remote={...deployed,build:'0123456789abcdef'};
+  await button.onclick();
+  ck('버전과 시각이 같아도 내용이 다르면 적용 버튼 제공',button.textContent==='업데이트 적용' &&
+    status().includes('새 업데이트') && !w.sessionStorage.getItem('flowdo.checkUpdate'));
+  let updateCount=0;
+  Object.defineProperty(w.navigator,'serviceWorker',{value:{getRegistration:async()=>({
+    update:async()=>{updateCount++;throw Error('설치 실패');}
+  })}});
+  await button.onclick();
+  ck('설치 실패 시 기존 화면을 유지하고 재시도 가능',updateCount===1 && !button.disabled &&
+    status().includes('적용할 수 없습니다') && !w.sessionStorage.getItem('flowdo.checkUpdate') && !getErr());
+  w.close();
+}
+
+{
   section('다이어리 배포와 서비스 워커 캐시 갱신');
   const scope='https://imeru.github.io/teum/', handlers={}, deleted=[];
   let installed=[], current, claimed=false, activated=false, fail=false, lookup;
@@ -3111,6 +3160,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return response;
   };
   ck('현재 배포의 캐시만 조회',await request(scope+'app.js')==='캐시 응답' && lookup===current);
+  let intercepted=false;
+  handlers.fetch({request:new Request(scope+'update.json?t=123',{cache:'no-store'}),respondWith:()=>{intercepted=true;}});
+  ck('배포 확인용 요청과 응답은 서비스 워커 캐시에서 제외',!intercepted && !installed.some(r=>r.url.includes('update.json')));
   ck('다른 앱, 외부 요청, 쓰기 요청은 가로채지 않음',!request(scope+'../other/') && !request('https://example.org/data') && !request(scope,'POST'));
 }
 

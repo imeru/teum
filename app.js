@@ -4352,9 +4352,86 @@
     box.appendChild(settingsDataCard());
     box.appendChild(settingsBackupCard());
     const version=$('meta[name="application-version"]')?.content;
-    if(version) box.appendChild(el(`<div id="appVersion" class="note">틈 앱 버전 ${esc(version)}</div>`));
+    if(version) box.appendChild(settingsVersionCard(version));
     content.appendChild(box);
     inkStatus();
+  }
+  function settingsVersionCard(version){
+    const build=$('meta[name="application-build"]')?.content;
+    const updated=$('meta[name="application-updated"]')?.content;
+    const card=el(`<div class="task" style="flex-direction:column;align-items:stretch;gap:8px">
+      <strong id="appVersion">틈 앱 버전 ${esc(version)}</strong>
+      <div class="note">마지막 업데이트 <time id="appUpdated"></time></div>
+      <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px">
+        <span id="appUpdateStatus" class="note" role="status" style="flex:1 1 140px"></span>
+        <button class="btn sm" id="checkAppUpdate">업데이트 확인</button>
+      </div></div>`);
+    const time=card.querySelector('time'), status=card.querySelector('[role=status]'), button=card.querySelector('button');
+    if(Number.isFinite(Date.parse(updated))){
+      time.dateTime=updated;
+      time.textContent=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',
+        day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(updated))+' (한국 시간)';
+    }else time.textContent='날짜 정보 없음';
+    async function check(){
+      button.disabled=true;
+      button.textContent='업데이트 확인';
+      status.textContent='최신 배포를 확인하고 있습니다.';
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),8000);
+      try{
+        // 날짜나 버전이 같아도 배포 파일이 다를 수 있다. 현재 문서의 식별자로 비교한다.
+        const response=await fetch('update.json?t='+Date.now(),{cache:'no-store',signal:controller.signal});
+        if(!response.ok) throw Error();
+        const latest=await response.json();
+        if(!build||typeof latest?.build!=='string'||!/^[a-f0-9]{16}$/.test(latest.build)) throw Error();
+        if(latest.build===build){
+          status.textContent='최신 업데이트가 적용되었습니다.';
+        }else{
+          status.textContent='새 업데이트가 있습니다.';
+          button.textContent='업데이트 적용';
+          button.onclick=apply;
+        }
+      }catch(_){
+        status.textContent=navigator.onLine===false?'오프라인입니다.':'최신 여부를 확인할 수 없습니다.';
+      }finally{
+        clearTimeout(timer);
+        button.disabled=false;
+      }
+    }
+    async function apply(){
+      button.disabled=true;
+      status.textContent='업데이트를 준비하고 있습니다.';
+      try{
+        const reg=await navigator.serviceWorker?.getRegistration();
+        if(reg){
+          await reg.update();
+          // 설치를 마치기 전에 새로고침하면 이전 캐시에서 다시 열릴 수 있다.
+          const next=reg.installing||reg.waiting||reg.active;
+          if(next && next.state!=='activated') await new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>finish(false),20000);
+            function finish(ok){
+              clearTimeout(timer);
+              next.removeEventListener('statechange',changed);
+              if(ok) resolve(); else reject();
+            }
+            function changed(){
+              if(next.state==='activated'||next.state==='redundant') finish(next.state==='activated');
+            }
+            next.addEventListener('statechange',changed);
+            changed();
+          });
+        }
+        if(!card.isConnected) return;
+        try{ sessionStorage.setItem('flowdo.checkUpdate','1'); }catch(_){}
+        location.reload();
+      }catch(_){
+        status.textContent='업데이트를 적용할 수 없습니다. 다시 시도하세요.';
+        button.disabled=false;
+      }
+    }
+    button.onclick=check;
+    check();
+    return card;
   }
   function settingsAccountCard(){
     const authBox = (authUser && authUser._offline)
@@ -5073,7 +5150,17 @@
 
   // 첫 실행은 사용 가이드, 이후엔 마지막으로 본 화면(없으면 오늘)
   const lastView = localStorage.getItem('flowdo.lastview');
+  // 사용자가 업데이트를 적용한 탭에서만 한 번 설정으로 돌아간다.
+  let checkUpdate=false;
+  try{
+    checkUpdate=sessionStorage.getItem('flowdo.checkUpdate')==='1';
+    if(checkUpdate) sessionStorage.removeItem('flowdo.checkUpdate');
+  }catch(_){}
   if(!localStorage.getItem('flowdo.guideSeen')) setView('guide');
+  else if(checkUpdate){
+    setView('settings');
+    requestAnimationFrame(()=>$('#appVersion')?.scrollIntoView?.({block:'center'}));
+  }
   else setView(RESTORABLE_VIEWS.has(lastView) ? lastView : 'today');
   updateAuthGate();
   startReminderLoop();

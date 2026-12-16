@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createHash } = require('node:crypto');
 
-function siteFiles(read = file => fs.readFileSync(path.join(__dirname, '..', file))) {
+function siteFiles(read = file => fs.readFileSync(path.join(__dirname, '..', file)), prepared = new Date()) {
   const version = JSON.parse(read('package.json')).version;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('package.json의 앱 버전을 확인하세요.');
   const worker = read('service-worker.js').toString();
@@ -27,7 +27,13 @@ function siteFiles(read = file => fs.readFileSync(path.join(__dirname, '..', fil
   for (const [name, data] of files) {
     hash.update('\0' + name + '\0' + createHash('sha256').update(data).digest('hex'));
   }
-  const cache = 'teum-assets-' + hash.digest('hex').slice(0, 16);
+  const build = hash.digest('hex').slice(0, 16);
+  const cache = 'teum-assets-' + build;
+  // 열린 화면의 정보는 오프라인에서도 읽고, 최신 배포 정보는 서버에서만 확인한다.
+  const updatedAt = prepared.toISOString();
+  files.set('index.html', files.get('index.html').replace('</head>',
+    `<meta name="application-build" content="${build}" />\n<meta name="application-updated" content="${updatedAt}" />\n</head>`));
+  files.set('update.json', JSON.stringify({build, updatedAt}));
   files.set('service-worker.js', worker.replace("'teum-local'", "'" + cache + "'"));
   for (const file of ['vendor/Pretendard-LICENSE.txt', 'icons/logo-symbol.svg']) files.set(file, read(file));
   return files;

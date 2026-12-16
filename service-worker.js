@@ -18,8 +18,8 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  // 외부(Supabase/CDN)는 항상 네트워크
-  if (e.request.method !== 'GET' || url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
+  // 최신 배포 확인용 요청에는 저장된 응답을 돌려주지 않는다.
+  if (e.request.cache === 'no-store' || e.request.method !== 'GET' || url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
   e.respondWith(
     caches.match(e.request, {cacheName:CACHE}).then(cached =>
       cached || fetch(e.request).then(res => {
