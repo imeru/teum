@@ -67,6 +67,7 @@
       weeklyGoals: [], // 주별 할 일 연결. 마감일이나 GTD 상태와 독립적이다.
       monthlyGoals: [],
       diaryNotes: [],  // 주간 리뷰의 회고와 구분되는 줄노트
+      diaryAnchors: [],  // 다이어리 손글씨 묶음 ↔ 일정·할 일 연결 [{id,periodKey,side,strokeIds,box,targetType,targetId,display,originDate,originStart,originDuration,originAllDay,createdAt,updatedAt}]
       deletions: {},   // {id: deletedAt} — 동기화 병합 시 삭제 보존(tombstone)
       updatedAt: Date.now()
     };
@@ -103,6 +104,19 @@
     if(!Array.isArray(s.weeklyGoals)) s.weeklyGoals=[];
     if(!Array.isArray(s.monthlyGoals)) s.monthlyGoals=[];
     if(!Array.isArray(s.diaryNotes)) s.diaryNotes=[];
+    if(!Array.isArray(s.diaryAnchors)) s.diaryAnchors=[];
+    s.diaryAnchors=s.diaryAnchors.filter(l=>l&&typeof l.id==='string'&&typeof l.periodKey==='string'&&typeof l.targetId==='string').map(l=>({
+      ...l,
+      side:l.side===1?1:0,
+      strokeIds:Array.isArray(l.strokeIds)?l.strokeIds.filter(x=>typeof x==='string'):[],
+      targetType:l.targetType==='event'?'event':'task',
+      display:l.display==='font'?'font':'ink',
+      originDate:l.originDate||null,
+      originStart:Number.isFinite(l.originStart)?l.originStart:null,
+      originDuration:Number.isFinite(l.originDuration)?l.originDuration:null,
+      originAllDay:!!l.originAllDay,
+      updatedAt:l.updatedAt||l.createdAt||0
+    }));
     if(!Array.isArray(s.memos)) s.memos=[];
     if(!Array.isArray(s.folders)) s.folders=[];
     s.memos.forEach(m=>{ if(m.folderId===undefined||m.folderId===null) m.folderId=''; if(typeof m.pinned!=='boolean') m.pinned=false; if(typeof m.trashedAt!=='number') m.trashedAt=0; });
@@ -1183,7 +1197,39 @@
       clearDiarySelection();
     }
     // SVG 아래의 글자와 입력란만 잠가 펜 이벤트와 도구 조작은 그대로 둔다.
-    for(const node of book.querySelectorAll('.diary-content > *')) node.toggleAttribute('inert',writing);
+    for(const node of book.querySelectorAll('.diary-content > *, .diary-ink-links')) node.toggleAttribute('inert',writing);
+  }
+  function findInkLinkTarget(link){
+    if(!link) return null;
+    if(link.targetType==='event') return (state.events||[]).find(x=>x.id===link.targetId)||null;
+    return (state.tasks||[]).find(x=>x.id===link.targetId)||null;
+  }
+  function activePeriodInkLinks(periodKey){
+    return (state.diaryAnchors||[])
+      .filter(l=>l&&l.periodKey===periodKey)
+      .map(link=>{ const target=findInkLinkTarget(link); return target?{link,target}:null; })
+      .filter(Boolean);
+  }
+  function hiddenInkIdsForPeriod(periodKey){
+    const out=new Set();
+    for(const {link} of activePeriodInkLinks(periodKey)){
+      if(link.display==='font') for(const id of (link.strokeIds||[])) out.add(id);
+    }
+    return out;
+  }
+  function findLassoInkLink(periodKey,side,ids){
+    if(!ids||!ids.length) return null;
+    const set=new Set(ids);
+    for(const entry of activePeriodInkLinks(periodKey)){
+      if(entry.link.side===side && (entry.link.strokeIds||[]).some(id=>set.has(id))) return entry;
+    }
+    return null;
+  }
+  function hasUnmovedDayTimelineInkLink(ds,item,isEvent){
+    if(!item) return false;
+    const pk='day:'+ds, tt=isEvent?'event':'task';
+    return (state.diaryAnchors||[]).some(l=>l.periodKey===pk && l.side===0 && l.targetType===tt && l.targetId===item.id &&
+      l.display==='ink' && !inkLinkScheduleState(l,item).moved);
   }
   function diaryPopup(html,position=''){
     const popup=el(`<div class="diary-popup ${position}">${html}</div>`);
@@ -1235,7 +1281,7 @@
             <button id="diaryNext" aria-label="다음 ${period.unit}">${svgIco('back')}</button>
           </div>
           <div class="diary-days"></div>
-          </div></div>
+          </div><div class="diary-ink-links"></div></div>
         </section>
         <section class="diary-sheet diary-right" aria-label="${diaryMode==='day'?'목표, 할 일, 메모':'목표와 메모'}">
           <div class="diary-paper"><div class="diary-content">
@@ -1244,12 +1290,13 @@
           </div>
           ${diaryMode==='day'?`<div class="diary-todos"><h2>할 일 <button aria-label="할 일 추가">${svgIco('plus')}</button></h2><div class="diary-list"></div></div>`:''}
           <div class="diary-memo"><h2>메모</h2><textarea id="diaryNote" aria-label="${title} 메모" spellcheck="false"></textarea></div>
-          </div></div>
+          </div><div class="diary-ink-links"></div></div>
         </section>
       </div></div>
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
         ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
         <span class="diary-lasso-info" role="status"></span>
+        <button class="diary-lasso-register" title="일정이나 할 일로 등록" aria-label="선택한 필기를 일정이나 할 일로 등록">등록</button>
         <button class="diary-lasso-transform" hidden>크기·회전</button>
         <button class="diary-lasso-copy">복사</button>
         <button class="diary-lasso-paste" aria-pressed="false" hidden>붙여넣기</button>
@@ -1383,7 +1430,7 @@
     }
     // 손바닥이 펜보다 먼저 도구 모음에 닿은 뒤 늦게 떨어져도 버튼이 눌리지 않게 한다.
     const held=new Map(),blocked=new WeakSet();
-    const control=e=>e.target.closest('button,label,input');
+    const control=e=>e.target.closest('button,label,input,select');
     function penStart(){
       for(const touch of held.values()) touch.ignore=true;
       resetFingers();
@@ -1591,8 +1638,9 @@
     const layer=el('<div class="diary-blocks"></div>');
     for(const block of blocks){
       const {row,lane,lanes}=block, {task,event,time,title}=row;
-      const b=el(`<button class="diary-block${event?' event':''}${task&&isDone(task)?' finished':''}"${fontAttr(event||task)}
-        title="${esc(time)} ${esc(title)}"><span>${esc(title)}</span></button>`);
+      const underlay=hasUnmovedDayTimelineInkLink(ds,event||task,!!event);
+      const b=el(`<button class="diary-block${event?' event':''}${task&&isDone(task)?' finished':''}${underlay?' ink-underlay':''}"${fontAttr(event||task)}
+        data-target-id="${esc((event||task).id)}" title="${esc(time)} ${esc(title)}"><span>${esc(title)}</span></button>`);
       b.style.top=(block.start-start)*100/(end-start)+'%';
       b.style.height=(block.end-block.start)*100/(end-start)+'%';
       b.style.left=lane*100/lanes+'%';
@@ -2084,9 +2132,16 @@
     }));
     const dates=mode==='month'?diaryMonthCells(ds):mode==='week'?Array.from({length:7},(_,i)=>addDaysDS(period.key,i)):[ds];
     const days=dates.map(date=>({date,holiday:holidayName(date),rows:diaryItems(date)}));
+    const defaultFont=normalizeDefaultFont(state.settings&&state.settings.contentFont);
+    const links=activePeriodInkLinks(period.key).map(({link,target})=>({
+      link:{...link,strokeIds:[...(link.strokeIds||[])],box:link.box?{...link.box}:null},
+      target:{id:target.id,title:target.title,done:link.targetType==='task'&&isDone(target),font:normalizeItemFont(target.font)},
+      sched:inkLinkScheduleState(link,target),
+      font:resolveContentFont(target.font,defaultFont)
+    }));
     const snapshot={mode,ds,period,days,goals:list('.diary-goals'),todos:list('.diary-todos'),
       note:book.querySelector('#diaryNote').value,ink:[...diaryPage.items.values()],
-      defaultFont:normalizeDefaultFont(state.settings&&state.settings.contentFont)};
+      defaultFont,links};
     pdfBusy=true;
     toast('PDF를 만들고 있습니다.');
     try{
@@ -2103,8 +2158,13 @@
     }
   }
   // 화면 배율과 기기 너비에 관계없이 고정 지면에 그린다. 넘치는 본문은 다음 장에 이어 쓴다.
-  async function drawDiaryPdf({mode,ds,period,days,goals,todos,note,ink,defaultFont}){
+  async function drawDiaryPdf({mode,ds,period,days,goals,todos,note,ink,defaultFont,links=[]}){
     const defaultFontId=normalizeDefaultFont(defaultFont||(state.settings&&state.settings.contentFont));
+    const inkMap=new Map((ink||[]).map(item=>[item.id,item]));
+    const hiddenInkIds=new Set();
+    for(const entry of links){
+      if(entry.link.display==='font') for(const id of (entry.link.strokeIds||[])) hiddenInkIds.add(id);
+    }
     if(document.fonts){
       const loads=[450,650].map(w=>document.fonts.load(w+' 18px "Pretendard Variable"'));
       for(const f of CONTENT_FONTS){
@@ -2218,7 +2278,10 @@
         const bw=(right-left-54)/lanes,x=left+54+lane*bw,y=py(a),h=py(b)-y;
         fill(x+2,y+2,bw-4,h-4,row.event?'#dee5df':'#e0ebf8');
         fill(x+2,y+2,4,h-4,row.event?'#839c90':'#76a1cf');
-        fit(rowText(row),x+15,y+Math.min(24,h/2),Math.max(1,bw-21),17,navy,row.task&&isDone(row.task),'일정',rowFont(row));
+        const item=row.event||row.task, tt=row.event?'event':'task';
+        const covered=links.some(e=>e.link.side===0 && e.link.targetType===tt && e.link.targetId===item?.id &&
+          !e.sched.moved && e.link.display==='ink' && (e.link.strokeIds||[]).some(id=>inkMap.has(id)));
+        if(!covered) fit(rowText(row),x+15,y+Math.min(24,h/2),Math.max(1,bw-21),17,navy,row.task&&isDone(row.task),'일정',rowFont(row));
       }
       const hidden=rows.filter(r=>(r.event||r.task?.block?.date===ds)&&!blocks.some(b=>b.row===r));
       for(const row of hidden) extra.push(['전체 일정',rowText(row),rowFont(row)]);
@@ -2250,7 +2313,20 @@
       if(lines[i]) text(lines[i],rx+5,y,18,navy,450,'left',defaultFontId);
     }
     for(const row of lines.slice(capacity)) extra.push(['메모',row,defaultFontId]);
-    await drawPdfInk(ctx,ink,split,W,height);
+    await drawPdfInk(ctx,ink,split,W,height,hiddenInkIds);
+    for(const entry of links){
+      const {link,target,sched,font:lf}=entry;
+      const {box,hasStrokes,side}=liveInkLinkBox(link,inkMap);
+      if(!hasStrokes && link.display==='ink') continue;
+      const sheetLeft=side?split:0, sheetW=side?W-split:split, sx=sheetW/724, sy=height/912;
+      const bx=sheetLeft+box.left*sx, by=box.top*sy, bw=Math.max(48,(box.right-box.left)*sx), bh=Math.max(22,(box.bottom-box.top)*sy);
+      if(link.display==='font'){
+        fit(target.title,bx+2,by+Math.min(16,bh/2),Math.min(bw+80,sheetLeft+sheetW-bx-16),17,sched.moved?sub:navy,target.done,'필기 항목',lf);
+      }
+      if(sched.moved && sched.movedLabel){
+        text('변경 '+sched.movedLabel,Math.min(sheetLeft+sheetW-18,bx+bw),Math.max(18,by-6),12,'#9a6210',600,'right');
+      }
+    }
     await finish();
     let y=H,section='';
     for(const [label,value,ef=defaultFontId] of extra){
@@ -2273,9 +2349,10 @@
     canvas.width=canvas.height=1;
     return bytes;
   }
-  async function drawPdfInk(ctx,items,split,width,height){
+  async function drawPdfInk(ctx,items,split,width,height,hiddenInkIds=null){
     const art=new Map();
     for(const item of items.sort(diaryInkOrder)){
+      if(!item.emoji && hiddenInkIds?.has(item.id)) continue;
       const {side,emoji,size}=item;
       const left=side?split:0,w=side?width-split:split,sx=w/724,sy=height/912;
       ctx.save();
@@ -2354,7 +2431,8 @@
     diaryPopup(`<h2>필기 사용법</h2>
       <p>‘완료’나 같은 도구를 다시 누르면 설정창만 닫힙니다. 필기를 끝내고 메모를 편집하려면 ‘선택 및 이동’을 누르세요.</p>
       <p>iPad에서는 필기 도구가 기본으로 화면 위에 표시됩니다. 다이어리 메뉴에서 위아래로 옮기면 이 브라우저가 위치를 기억합니다.</p>
-      <p>‘올가미’로 손글씨를 둘러싸세요. 점선 안을 끌어 옮기거나 두 손가락으로 벌리고 비틀어 크기를 바꾸고 회전할 수 있습니다. ‘색상’을 눌러 선택한 획의 색을 바꾸고, 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
+      <p>‘올가미’로 손글씨를 둘러싸세요. ‘등록’을 누르면 원래 필기를 유지한 채 위치에서 추정한 날짜·시간으로 일정이나 할 일에 연결합니다. 연결 배지를 눌러 글꼴 표시로 전환하거나 원래 손글씨로 되돌릴 수 있고, 일정이 바뀌면 원래 자리에 변경 표시가 붙습니다.</p>
+      <p>올가미 점선 안을 끌어 옮기거나 두 손가락으로 벌리고 비틀어 크기를 바꾸고 회전할 수 있습니다. ‘색상’을 눌러 선택한 획의 색을 바꾸고, 도구 모음의 ‘완료’를 누르면 선택이 풀립니다.</p>
       <p>‘복사’와 ‘붙여넣기’를 차례로 누르고 글씨를 놓을 곳을 짚으세요. 다른 날짜에 붙이려면 복사 후 화살표로 돌아가 날짜를 바꾸세요. ‘삭제’는 선택한 획만 지웁니다. 붙여넣기와 삭제는 각각 한 번에 취소할 수 있습니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
@@ -2422,6 +2500,7 @@
       node.setAttribute('stroke-linejoin','round');
       if(item.marker) node.setAttribute('opacity','0.45');
     }
+    let hiddenIds=hiddenInkIdsForPeriod(periodKey);
     function paint(item){
       const sticker=!!item.emoji;
       const art=sticker && Object.prototype.hasOwnProperty.call(diaryArt,item.emoji);
@@ -2454,9 +2533,50 @@
       }else{
         node.setAttribute('d',diaryInkPath(item));
         strokeStyle(node,item);
+        node.classList.toggle('ink-hidden',hiddenIds.has(item.id));
       }
       node.classList.toggle('chosen',selected===item.id);
       if(node.parentNode!==layers[item.side]) layers[item.side].appendChild(node);
+    }
+    function syncInkLinksOverlay(){
+      hiddenIds=hiddenInkIdsForPeriod(periodKey);
+      for(const [id,node] of nodes.entries()){
+        const item=page.items.get(id);
+        if(item && !item.emoji) node.classList.toggle('ink-hidden',hiddenIds.has(id));
+      }
+      const hosts=[...book.querySelectorAll('.diary-ink-links')];
+      hosts.forEach(h=>h.replaceChildren());
+      if(periodKey.startsWith('day:')){
+        const dayDS=periodKey.slice(4);
+        book.querySelectorAll('.diary-block[data-target-id]').forEach(blk=>{
+          const isEv=blk.classList.contains('event');
+          const item=isEv?(state.events||[]).find(x=>x.id===blk.dataset.targetId):(state.tasks||[]).find(x=>x.id===blk.dataset.targetId);
+          const hasStrokes=!page.ready || (state.diaryAnchors||[]).some(l=>l.periodKey===periodKey&&l.side===0&&l.targetId===item?.id&&(l.strokeIds||[]).some(sid=>page.items.has(sid)));
+          blk.classList.toggle('ink-underlay',!!(item && hasStrokes && hasUnmovedDayTimelineInkLink(dayDS,item,isEv)));
+        });
+      }
+      for(const {link,target} of activePeriodInkLinks(periodKey)){
+        const {box,hasStrokes,side}=liveInkLinkBox(link,page.items);
+        if(page.ready && !hasStrokes && link.display==='ink') continue;
+        const host=hosts[side]; if(!host) continue;
+        const sched=inkLinkScheduleState(link,target);
+        const done=link.targetType==='task'&&isDone(target);
+        const anchor=el(`<div class="diary-link-anchor" data-link-id="${esc(link.id)}"></div>`);
+        anchor.style.left=(box.left/724*100).toFixed(3)+'%';
+        anchor.style.top=(box.top/912*100).toFixed(3)+'%';
+        anchor.style.width=(Math.max(36,box.right-box.left)/724*100).toFixed(3)+'%';
+        anchor.style.minHeight=(Math.max(22,box.bottom-box.top)/912*100).toFixed(3)+'%';
+        if(link.display==='font'){
+          const fb=el(`<button type="button" class="diary-link-font${done?' finished':''}${sched.moved?' moved':''}"${fontAttr(target)} aria-label="${esc(target.title)} 연결 정보"><span class="diary-link-font-text">${esc(target.title)}</span></button>`);
+          fb.onclick=e=>{ e.stopPropagation(); openInkLinkPopup(book,link.id,syncInkLinksOverlay); };
+          anchor.appendChild(fb);
+        }
+        const pillText=sched.moved?`변경 ${esc(sched.movedLabel)}`:(done?'✓ 완료':cic(link.targetType==='event'?'cal':'list'));
+        const pill=el(`<button type="button" class="diary-link-pill${done?' done':''}${sched.moved?' moved':''}" title="${esc(target.title)}" aria-label="${esc(target.title)} ${sched.moved?'변경 '+esc(sched.movedLabel):'연결 정보'}">${pillText}</button>`);
+        pill.onclick=e=>{ e.stopPropagation(); openInkLinkPopup(book,link.id,syncInkLinksOverlay); };
+        anchor.appendChild(pill);
+        host.appendChild(anchor);
+      }
     }
     function renderTools(){
       if(book.dataset.tool!==diaryPen.tool) setDiaryTextLock(book,isWriting());
@@ -2485,8 +2605,10 @@
     }
     function refresh(){
       clearLasso();
+      hiddenIds=hiddenInkIdsForPeriod(periodKey);
       nodes.clear(); layers.forEach(layer=>layer.replaceChildren());
       [...page.items.values()].sort(diaryInkOrder).forEach(paint);
+      syncInkLinksOverlay();
       renderTools();
     }
     // 잘린 획은 원본과 조각을 함께 되돌린다. 일부가 다른 기기에서 바뀌면 그 작업 단위로 취소 기록을 버린다.
@@ -2535,7 +2657,7 @@
       saveDiaryInk(page,changes);
       // 삭제 복원과 지면 간 이동은 그린 순서까지 복구한다.
       if(batch.some(s=>(reverse&&!s.after) || (s.before&&s.after&&s.before.side!==s.after.side))) refresh();
-      else renderTools();
+      else { syncInkLinksOverlay(); renderTools(); }
     }
     function commit(batch){
       if(!batch.length) return;
@@ -2849,6 +2971,20 @@
       const rect=layers[side].getBoundingClientRect(), scale=+q('.diary-scroll').dataset.scale;
       return {width:rect.width/scale,height:rect.height/scale};
     }
+    q('.diary-lasso-register').onclick=()=>{
+      if(!current()||!lasso||diaryGesture) return;
+      const existing=findLassoInkLink(periodKey,lasso.side,lasso.ids);
+      if(existing){
+        openInkLinkPopup(book,existing.link.id,()=>{ clearLasso(); syncInkLinksOverlay(); });
+        return;
+      }
+      const strokes=lasso.ids.map(id=>page.items.get(id)).filter(Boolean);
+      openInkRegisterPopup({
+        book,periodKey,mode:diaryMode,ds:diaryDate,side:lasso.side,
+        ids:lasso.ids.slice(),box:{...lasso.box},strokes,
+        onRegistered(){ clearLasso(); setTool('select'); renderDiary(); }
+      });
+    };
     q('.diary-lasso-copy').onclick=()=>{
       if(!current()||!lasso||diaryGesture) return;
       const strokes=lasso.ids.map(id=>page.items.get(id)).sort(diaryInkOrder);
@@ -2944,6 +3080,11 @@
       lasso={ids,side,box,frame};
       book.classList.add('has-lasso');
       q('.diary-lasso-info').textContent=ids.length+'획 선택';
+      const regBtn=q('.diary-lasso-register');
+      if(regBtn){
+        const linked=findLassoInkLink(periodKey,side,ids);
+        regBtn.textContent=linked?'연결 보기':'등록';
+      }
       const tfBtn=q('.diary-lasso-transform');
       if(tfBtn) tfBtn.hidden = kind==='touch' || (kind!=='mouse' && navigator.maxTouchPoints>0);
       renderTools();
@@ -3496,6 +3637,7 @@
       layer.onclick=e=>e.stopPropagation();
     });
     renderTools();
+    syncInkLinksOverlay();
     inkStatus();
     if(page.ready){ receivePending(); refresh(); return; }
     function loaded(items){
@@ -3517,6 +3659,250 @@
       else loaded(rows.flat());
     }catch(err){failed();}
   }
+
+  // 다이어리 손글씨 ↔ 일정·할 일 등록 확인 팝업 및 연결 상세/개별 전환 팝업
+  function openInkLinkPopup(book,linkId,onChange){
+    book.querySelector('.diary-popup')?.remove();
+    const link=(state.diaryAnchors||[]).find(l=>l.id===linkId);
+    const target=findInkLinkTarget(link);
+    if(!link||!target) return;
+    const sched=inkLinkScheduleState(link,target);
+    const isTask=link.targetType==='task', done=isTask&&isDone(target);
+    const pop=diaryPopup(`<div class="diary-tool-head"><strong>${isTask?'연결된 할 일':'연결된 일정'}</strong><button type="button" class="diary-tool-done">닫기</button></div>
+      <div class="diary-ink-info-title"${fontAttr(target)}>${esc(target.title)}</div>
+      <div class="diary-ink-info-meta">${esc(sched.currentSummary)}${isTask?(done?' · 완료됨':' · 진행 중'):''}</div>
+      ${sched.moved?`<div class="diary-ink-info-moved">원래 필기 위치에서 일정이 변경되었습니다 (${esc(sched.movedLabel)})</div>`:''}
+      <div class="diary-ink-info-acts">
+        <button type="button" class="primary" data-ink-act="display">${link.display==='font'?'손글씨로 보기':'글꼴로 보기'}</button>
+        ${isTask?`<button type="button" data-ink-act="done">${done?'완료 취소':'✓ 완료'}</button>`:''}
+        <button type="button" data-ink-act="edit">상세 편집</button>
+        <button type="button" data-ink-act="unlink">연결 해제</button>
+      </div>`,'diary-ink-info');
+    pop.querySelector('.diary-tool-done').onclick=()=>pop.remove();
+    pop.querySelector('[data-ink-act="display"]').onclick=()=>{
+      link.display=link.display==='font'?'ink':'font';
+      link.updatedAt=Date.now();
+      save(); pop.remove();
+      if(onChange) onChange(); else renderDiary();
+      toast(link.display==='font'?'글꼴로 표시합니다. 언제든 손글씨로 되돌릴 수 있어요.':'원래 손글씨로 되돌렸습니다.');
+    };
+    const doneBtn=pop.querySelector('[data-ink-act="done"]');
+    if(doneBtn) doneBtn.onclick=()=>{ pop.remove(); toggleDone(target.id); };
+    pop.querySelector('[data-ink-act="edit"]').onclick=()=>{
+      pop.remove();
+      if(isTask) openTask(target.id); else openEvent(target.id);
+    };
+    pop.querySelector('[data-ink-act="unlink"]').onclick=()=>{
+      const snap={...link,strokeIds:[...(link.strokeIds||[])],box:link.box?{...link.box}:null};
+      state.diaryAnchors=(state.diaryAnchors||[]).filter(l=>l.id!==link.id);
+      state.deletions[link.id]=Date.now();
+      save(); pop.remove();
+      if(onChange) onChange(); else renderDiary();
+      toast('필기 연결을 해제했습니다. 원래 필기와 항목은 유지됩니다.',()=>{
+        delete state.deletions[snap.id];
+        state.diaryAnchors.push({...snap,updatedAt:Date.now()});
+        save(); render();
+      });
+    };
+  }
+
+  function openInkRegisterPopup({book,periodKey,mode,ds,side,ids,box,strokes,onRegistered}){
+    book.querySelector('.diary-popup')?.remove();
+    const slot=estimateDiaryInkSlot(mode,ds,side,box);
+    let kind=slot.kind;
+    let dateTouched=false, timeTouched=false;
+    const fmtCandDate=d=>{ const x=parseDS(d); return `${x.getMonth()+1}/${x.getDate()}(${DOW[x.getDay()]})`; };
+    const dateCands=[...new Set(slot.dateCandidates||[])];
+    const timeCands=[...new Set(slot.timeCandidates||[])];
+    const pop=diaryPopup(`<div class="diary-tool-head"><strong>필기를 일정·할 일로 등록</strong><button type="button" class="diary-tool-done">취소</button></div>
+      <div class="diary-ink-tabs" role="tablist">
+        <button type="button" data-reg-kind="event" class="${kind==='event'?'on':''}">일정</button>
+        <button type="button" data-reg-kind="task" class="${kind==='task'?'on':''}">할 일</button>
+      </div>
+      <div class="ink-ocr-bar" id="inkOcrBar" hidden></div>
+      ${slot.ambiguous?`<div class="diary-ink-ambig">경계에 걸친 필기입니다. 날짜나 시간을 확인해 선택해 주세요.</div>`:''}
+      ${(dateCands.length>1||(slot.ambiguous&&dateCands.length))?`<div class="diary-ink-cands" id="inkDateCands">${dateCands.map(d=>`<button type="button" data-cand-date="${d}" class="${d===slot.date?'on':''}">${esc(fmtCandDate(d))}</button>`).join('')}</div>`:''}
+      ${timeCands.length>1?`<div class="diary-ink-cands" id="inkTimeCands">${timeCands.map(m=>`<button type="button" data-cand-time="${minToHHMM(m)}" class="${m===slot.startMin?'on':''}">${minToHHMM(m)}</button>`).join('')}</div>`:''}
+      <label class="diary-ink-field">제목
+        <input id="ink-reg-title" placeholder="예: 오후 3시 연구실 미팅" autocomplete="off" />
+      </label>
+      <div class="diary-ink-row">
+        <label class="diary-ink-field"><span id="inkRegDateLabel">${kind==='event'?'날짜':'마감일'}</span>
+          <input id="ink-reg-date" type="date" value="${slot.date||(kind==='event'?ds:'')}" />
+        </label>
+        <label class="diary-ink-field" style="flex:0 0 auto;justify-content:center;padding-bottom:8px">
+          <span style="display:flex;align-items:center;gap:6px;cursor:pointer;color:#132c42;font-size:13px">
+            <input type="checkbox" id="ink-reg-timed" style="width:auto;min-height:0" ${slot.startMin!=null?'checked':''} /> 시간 지정
+          </span>
+        </label>
+      </div>
+      <div class="diary-ink-row" id="inkRegTimeRow" ${slot.startMin!=null?'':'style="display:none"'}>
+        <label class="diary-ink-field">시작 시각
+          <input id="ink-reg-time" type="time" value="${minToHHMM(slot.startMin!=null?slot.startMin:540)}" />
+        </label>
+        <label class="diary-ink-field">소요(분)
+          <input id="ink-reg-dur" type="number" min="10" step="10" value="${slot.duration||(kind==='event'?60:30)}" />
+        </label>
+      </div>
+      <div class="diary-ink-row">
+        <label class="diary-ink-field">제목 글꼴
+          <select id="ink-reg-font">
+            <option value="">기본 글꼴 (설정 따름)</option>
+            <option value="pretendard">기본체</option>
+            <option value="neat">반듯한 손글씨</option>
+            <option value="soft">부드러운 손글씨</option>
+          </select>
+        </label>
+        <label class="diary-ink-field">다이어리 표시
+          <select id="ink-reg-display">
+            <option value="ink">원래 필기 유지</option>
+            <option value="font">글꼴로 바꿔 표시</option>
+          </select>
+        </label>
+      </div>
+      <label id="inkRegGoalWrap" style="display:${kind==='task'&&slot.goalSection?'flex':'none'};align-items:center;gap:7px;font-size:13px;cursor:pointer">
+        <input type="checkbox" id="ink-reg-goal" style="width:auto" ${slot.goalSection?'checked':''} /> 이 지면의 목표에도 함께 연결
+      </label>
+      <div class="diary-ink-foot">
+        <button type="button" id="inkRegCancel">취소</button>
+        <button type="button" class="primary" id="inkRegSave">등록</button>
+      </div>`,'diary-ink-reg');
+
+    const titleInp=pop.querySelector('#ink-reg-title');
+    const dateInp=pop.querySelector('#ink-reg-date');
+    const timedChk=pop.querySelector('#ink-reg-timed');
+    const timeRow=pop.querySelector('#inkRegTimeRow');
+    const timeInp=pop.querySelector('#ink-reg-time');
+    const durInp=pop.querySelector('#ink-reg-dur');
+    const fontSel=pop.querySelector('#ink-reg-font');
+    const dispSel=pop.querySelector('#ink-reg-display');
+    const goalWrap=pop.querySelector('#inkRegGoalWrap');
+    const syncTimeRow=()=>{ timeRow.style.display=timedChk.checked?'':'none'; };
+    const syncKind=(nextKind)=>{
+      kind=nextKind;
+      pop.querySelectorAll('[data-reg-kind]').forEach(b=>b.classList.toggle('on',b.dataset.regKind===kind));
+      pop.querySelector('#inkRegDateLabel').textContent=kind==='event'?'날짜':'마감일';
+      if(kind==='event' && !dateInp.value) dateInp.value=slot.date||ds;
+      goalWrap.style.display=(kind==='task'&&slot.goalSection)?'flex':'none';
+    };
+    pop.querySelectorAll('[data-reg-kind]').forEach(b=>b.onclick=()=>syncKind(b.dataset.regKind));
+    pop.querySelectorAll('[data-cand-date]').forEach(b=>b.onclick=()=>{
+      dateTouched=true; dateInp.value=b.dataset.candDate;
+      pop.querySelectorAll('[data-cand-date]').forEach(x=>x.classList.toggle('on',x===b));
+    });
+    pop.querySelectorAll('[data-cand-time]').forEach(b=>b.onclick=()=>{
+      timeTouched=true; timedChk.checked=true; syncTimeRow(); timeInp.value=b.dataset.candTime;
+      pop.querySelectorAll('[data-cand-time]').forEach(x=>x.classList.toggle('on',x===b));
+    });
+    dateInp.onchange=()=>{ dateTouched=true; };
+    timedChk.onchange=()=>{ timeTouched=true; syncTimeRow(); };
+    timeInp.onchange=()=>{ timeTouched=true; };
+    durInp.onchange=()=>{ timeTouched=true; };
+    fontSel.onchange=()=>applyItemFont(titleInp,{font:fontSel.value});
+
+    const applyTextHints=(rawText)=>{
+      const hint=parseInkTextHints(rawText);
+      if(!timeTouched && hint.startMin!=null){
+        timedChk.checked=true; syncTimeRow();
+        timeInp.value=minToHHMM(hint.startMin);
+        if(hint.duration!=null) durInp.value=hint.duration;
+      }
+      if(!dateTouched){
+        const qa=parseQuickAdd(rawText,state.projects,ds);
+        if(qa.due) dateInp.value=qa.due;
+      }
+    };
+    titleInp.addEventListener('input',()=>applyTextHints(titleInp.value));
+
+    const close=()=>pop.remove();
+    pop.querySelector('.diary-tool-done').onclick=close;
+    pop.querySelector('#inkRegCancel').onclick=close;
+
+    function submit(){
+      const raw=titleInp.value.trim();
+      if(!raw){ titleInp.focus(); return; }
+      const hint=parseInkTextHints(raw);
+      const useTimed=timedChk.checked;
+      const startMin=useTimed?(hhmmToMin(timeInp.value)??hint.startMin??540):null;
+      const dur=Math.max(10,+durInp.value||hint.duration||(kind==='event'?60:30));
+      const font=normalizeItemFont(fontSel.value);
+      const display=dispSel.value==='font'?'font':'ink';
+      const now=Date.now(), itemId=uid(), linkId=uid();
+      let finalDate=dateInp.value||(kind==='event'?(slot.date||ds):null);
+      let createdGoal=null;
+
+      if(kind==='event'){
+        const cleanTitle=(useTimed && !timeTouched && hint.startMin!=null && hint.title)?hint.title:raw;
+        const ev={
+          id:itemId,title:cleanTitle,freq:'once',allDay:!useTimed,
+          startDate:finalDate,endDate:finalDate,
+          start:useTimed?startMin:null,duration:useTimed?dur:null,
+          color:PROJECT_COLORS[0],font,
+          days:[],interval:1,monthMode:undefined,ordinal:undefined,weekday:undefined,
+          endMode:'never',count:null,excludeHolidays:false,updatedAt:now
+        };
+        state.events.push(ev);
+      }else{
+        const baseText=(useTimed && !timeTouched && hint.startMin!=null && hint.title)?hint.title:raw;
+        const parsed=parseQuickAdd(baseText,state.projects,ds);
+        const cleanTitle=parsed.title||baseText;
+        if(!dateTouched && parsed.due) finalDate=parsed.due;
+        const auto=matchAutoRule(cleanTitle,state.settings.autoRules||[]);
+        const priority=parsed.prioSet?parsed.priority:(auto.priority!=null?auto.priority:4);
+        const estimate=parsed.estimate!=null?parsed.estimate:(useTimed?dur:(auto.estimate!=null?auto.estimate:null));
+        const weight=auto.weight!=null?auto.weight:null;
+        const block=(useTimed && finalDate)?{date:finalDate,start:startMin,duration:dur}:null;
+        const task={
+          id:itemId,title:cleanTitle,notes:'',status:'next',priority,
+          tags:parsed.tags,projectId:parsed.projectId,
+          due:finalDate||null,dueTime:(!block&&useTimed)?minToHHMM(startMin):null,
+          repeat:null,estimate,weight,font,subtasks:[],block,
+          createdAt:now,updatedAt:now,completedAt:null
+        };
+        state.tasks.push(task);
+        if(slot.goalSection && pop.querySelector('#ink-reg-goal')?.checked){
+          if(mode==='day'){
+            const slots=getTop3(ds), emptyIdx=slots.indexOf(null);
+            if(emptyIdx>=0){ createdGoal={daily:true,ds,slot:emptyIdx}; slots[emptyIdx]=itemId; writeTop3(ds,slots); }
+          }else{
+            const field=mode==='month'?'month':'week', group=mode==='month'?'monthlyGoals':'weeklyGoals';
+            const g=diaryGoal(field,periodKey,itemId);
+            state[group].push(g);
+            createdGoal={daily:false,group,id:g.id};
+          }
+        }
+      }
+
+      const link={
+        id:linkId,periodKey,side,strokeIds:ids.slice(),box:{...box},
+        targetType:kind,targetId:itemId,display,
+        originDate:finalDate||null,originStart:useTimed?startMin:null,
+        originDuration:useTimed?dur:null,originAllDay:!useTimed,
+        createdAt:now,updatedAt:now
+      };
+      state.diaryAnchors.push(link);
+      save();
+      pop.remove();
+      if(onRegistered) onRegistered(link);
+      toast(`손글씨를 ${kind==='event'?'일정':'할 일'}으로 등록했습니다.`,()=>{
+        state.diaryAnchors=(state.diaryAnchors||[]).filter(l=>l.id!==linkId);
+        state.deletions[linkId]=Date.now();
+        if(kind==='event') state.events=(state.events||[]).filter(e=>e.id!==itemId);
+        else state.tasks=(state.tasks||[]).filter(t=>t.id!==itemId);
+        state.deletions[itemId]=Date.now();
+        if(createdGoal){
+          if(createdGoal.daily) clearTop3Slot(createdGoal.slot,createdGoal.ds);
+          else{ state[createdGoal.group]=state[createdGoal.group].filter(g=>g.id!==createdGoal.id); state.deletions[createdGoal.id]=Date.now(); }
+        }
+        save(); render();
+      });
+    }
+    pop.querySelector('#inkRegSave').onclick=submit;
+    titleInp.addEventListener('keydown',e=>{ if(isEnterKey(e)){ e.preventDefault(); submit(); } });
+    if(typeof startInkOcrForPopup==='function') startInkOcrForPopup({pop,strokes,box,titleInp,applyTextHints});
+    setTimeout(()=>titleInp.focus(),20);
+  }
+
 
 
 
@@ -5258,12 +5644,18 @@
         }
         state[group]=kept;
       }
+      (state.diaryAnchors||[]).forEach(l=>{ if(l.targetType==='task'&&remap.has(l.targetId)){ l.targetId=remap.get(l.targetId); l.updatedAt=Date.now(); } });
     }
     const pd=dedupe(state.projects||[], x=>['P',x.name||'',x.color||''].join('|'));
     const md=dedupe(state.memos||[], x=>['M',x.title||'',x.body||'',x.folderId||''].join('|'));
     const fd=dedupe(state.folders||[], x=>['F',x.name||''].join('|'));
     // 일정도 내용 기준(제목+시간+반복 규칙) — 예전 union 병합 버그로 생긴 중복 제거
     const ed=dedupe(state.events||[], x=>['E',x.title||'',x.start!=null?x.start:'',x.duration||'',x.freq||'',(x.days||[]).join(','),x.startDate||'',x.endMode||'',x.endDate||'',x.monthMode||'',x.ordinal!=null?x.ordinal:'',x.weekday!=null?x.weekday:'',x.allDay?1:0].join('|'));
+    if(ed.removed.length){
+      const evKey=x=>['E',x.title||'',x.start!=null?x.start:'',x.duration||'',x.freq||'',(x.days||[]).join(','),x.startDate||'',x.endMode||'',x.endDate||'',x.monthMode||'',x.ordinal!=null?x.ordinal:'',x.weekday!=null?x.weekday:'',x.allDay?1:0].join('|');
+      const evRemap=new Map(ed.removed.map(e=>[e.id,ed.firstId[evKey(e)]]));
+      (state.diaryAnchors||[]).forEach(l=>{ if(l.targetType==='event'&&evRemap.has(l.targetId)){ l.targetId=evRemap.get(l.targetId); l.updatedAt=Date.now(); } });
+    }
     // 제거된 프로젝트를 가리키던 할 일을 유지된 프로젝트로 재매핑
     const projRemap={}; pd.removed.forEach(r=>{ projRemap[r.id]=pd.firstId[['P',r.name||'',r.color||''].join('|')]; });
     td.kept.forEach(t=>{ if(t.projectId&&projRemap[t.projectId]) t.projectId=projRemap[t.projectId]; });

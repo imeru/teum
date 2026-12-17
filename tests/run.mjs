@@ -4708,6 +4708,153 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── 손글씨 ↔ 일정·할 일 연결, 위치 추정, 글꼴 전환, 변경 표시 ─────────────────────────
+{
+  section('다이어리 손글씨 일정·할 일 연결과 변경 표시');
+  const ds = '2026-12-15'; // 화요일 (주간 시작: 2026-12-13 일요일)
+  const key = 'flowdo.diary.ink.v1:local:day:' + ds;
+  const { window: w, $, $$, getErr } = boot(baseState({
+    settings: { focus: 25, short: 5, long: 15, longEvery: 4, contentFont: 'neat' }
+  }), { lastview: 'diary', ipad: true });
+
+  // 1) 위치 기반 날짜·시각 추정 순수 함수 검증
+  // 일간 시간표: y0=102.144, hourH=809.856/14 ≈ 57.847 → 15시(7번째 칸) = y 507..565
+  const day15 = w.estimateDiaryInkSlot('day', ds, 0, { left: 120, right: 310, top: 516, bottom: 544 });
+  ck('일간 시간표 15시 칸 안의 필기는 15:00 단일 후보로 추정',
+    day15.date === ds && day15.startMin === 15 * 60 && !day15.ambiguous);
+  const dayBorder = w.estimateDiaryInkSlot('day', ds, 0, { left: 120, right: 310, top: 550, bottom: 582 });
+  ck('일간 시간표 두 시간대 경계에 걸친 필기는 모호함(ambiguous)과 시각 후보 반환',
+    dayBorder.ambiguous && dayBorder.timeCandidates.includes(15 * 60) && dayBorder.timeCandidates.includes(16 * 60));
+
+  // 주간 일정: 7행 균등 (rh ≈ 115.69), 화요일(index=2) = y 333.5..449.2
+  const wkTue = w.estimateDiaryInkSlot('week', ds, 0, { left: 160, right: 420, top: 365, bottom: 410 });
+  ck('주간 일정 화요일 칸 필기는 2026-12-15로 추정', wkTue.date === '2026-12-15' && !wkTue.ambiguous);
+  const wkBorder = w.estimateDiaryInkSlot('week', ds, 0, { left: 160, right: 420, top: 432, bottom: 472 });
+  ck('주간 일정 경계에 걸친 필기는 화·수 양쪽 날짜 후보와 모호함 반환',
+    wkBorder.ambiguous && wkBorder.dateCandidates.includes('2026-12-15') && wkBorder.dateCandidates.includes('2026-12-16'));
+
+  // 월간 달력: 2026-12-15는 3번째 행(row=2), 화요일(col=2)
+  const moCell = w.estimateDiaryInkSlot('month', ds, 0, { left: 245, right: 300, top: 480, bottom: 520 });
+  ck('월간 달력 칸 내부 필기는 해당 날짜로 추정', moCell.date === '2026-12-15' && !moCell.ambiguous);
+  const moBorder = w.estimateDiaryInkSlot('month', ds, 0, { left: 295, right: 350, top: 480, bottom: 520 });
+  ck('월간 달력 경계 필기는 인접 날짜 후보와 모호함 반환',
+    moBorder.ambiguous && moBorder.dateCandidates.includes('2026-12-15') && moBorder.dateCandidates.includes('2026-12-16'));
+
+  // 오른쪽 지면 목표 영역
+  const rightGoal = w.estimateDiaryInkSlot('day', ds, 1, { left: 80, right: 360, top: 80, bottom: 130 });
+  ck('오른쪽 지면 상단 목표 영역은 할 일(goalSection=true)로 추정', rightGoal.kind === 'task' && rightGoal.goalSection);
+
+  // 2) 텍스트 내 시각 힌트 파서 검증
+  const h1 = w.parseInkTextHints('오후 3시 연구실 미팅');
+  const h2 = w.parseInkTextHints('14:00~15:30 학회 세미나');
+  const h3 = w.parseInkTextHints('집중 집필 3시간');
+  ck('손글씨 텍스트의 오후 3시와 시간 범위를 정확히 추출하고 3시간은 보존',
+    h1.title === '연구실 미팅' && h1.startMin === 15 * 60 &&
+    h2.title === '학회 세미나' && h2.startMin === 14 * 60 && h2.duration === 90 &&
+    h3.title === '집중 집필 3시간' && h3.startMin === null);
+
+  // 3) 올가미로 필기 선택 → 일정 등록 → 원본 유지 & 글꼴 전환 & 원본 복원
+  const s1 = { id: 'ink1', side: 0, at: 1, width: 2.5, marker: false, linear: true, color: '#173864', points: [[130, 522], [260, 526]] };
+  const s2 = { id: 'ink2', side: 0, at: 2, width: 2.5, marker: false, linear: true, color: '#173864', points: [[140, 535], [250, 538]] };
+  w.localStorage.setItem(key, JSON.stringify([s1, s2]));
+  $('.diary-range').click();
+  $('.date-picker input').value = ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change'));
+  $('[data-mode="day"]').click();
+
+  const layers = $$('.diary-ink');
+  layers.forEach((layer, i) => { layer.getBoundingClientRect = () => new w.DOMRect(i * 724, 0, 724, 912); });
+  const trace = (points, side = 0) => points.forEach(([x, y], i) => {
+    const type = i === 0 ? 'down' : i === points.length - 1 ? 'up' : 'move';
+    const e = new w.MouseEvent('pointer' + type, { bubbles: true, cancelable: true, clientX: x + side * 724, clientY: y });
+    Object.defineProperties(e, { pointerId: { value: 3 }, pointerType: { value: 'pen' } });
+    layers[side].dispatchEvent(e);
+  });
+
+  $('button[data-tool="lasso"]').click();
+  trace([[110, 510], [280, 510], [280, 550], [110, 550], [110, 510]], 0);
+  ck('올가미 선택 시 등록 버튼 노출', $('.diary').classList.contains('has-lasso') && $('.diary-lasso-register')?.textContent === '등록');
+
+  $('.diary-lasso-register').click();
+  ck('위치에서 추정한 날짜(2026-12-15)와 시작 시각(15:00)이 등록 확인창에 채워짐',
+    !!$('.diary-ink-reg') && $('#ink-reg-date').value === ds && $('#ink-reg-timed').checked && $('#ink-reg-time').value === '15:00');
+
+  $('#ink-reg-title').value = '학과연구미팅';
+  $('#ink-reg-title').dispatchEvent(new w.Event('input'));
+  $('#ink-reg-font').value = 'soft';
+  $('#ink-reg-font').dispatchEvent(new w.Event('change'));
+  $('#inkRegSave').click();
+
+  const stAfterReg = JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  ck('일정 등록 후 원래 손글씨 획이 그대로 유지되고 diaryAnchors에 연결 저장됨',
+    stAfterReg.events.some(e => e.title === '학과연구미팅' && e.start === 15 * 60 && e.font === 'soft') &&
+    stAfterReg.diaryAnchors.length === 1 &&
+    JSON.parse(w.localStorage.getItem(key)).length === 2 &&
+    !$('.diary-ink [data-id="ink1"]').classList.contains('ink-hidden'));
+  ck('일간 시간표 동일 위치 블록은 손글씨와 겹치지 않도록 ink-underlay 적용',
+    $('.diary-block.event')?.classList.contains('ink-underlay') && !!$('.diary-link-pill'));
+
+  // 개별 전환: 손글씨 → 글꼴로 보기 → 손글씨로 되돌리기
+  $('.diary-link-pill').click();
+  ck('연결 배지를 누르면 최신 일정 정보와 글꼴로 보기 전환 팝업 표시',
+    $('.diary-ink-info')?.textContent.includes('학과연구미팅') &&
+    $('[data-ink-act="display"]')?.textContent === '글꼴로 보기');
+  $('[data-ink-act="display"]').click();
+  ck('글꼴로 보기 전환 시 원본 데이터는 보존한 채 화면 획만 숨기고 원래 자리에 선택한 글꼴(soft)로 표시',
+    $('.diary-ink [data-id="ink1"]').classList.contains('ink-hidden') &&
+    JSON.parse(w.localStorage.getItem(key)).length === 2 &&
+    $('.diary-link-font')?.dataset.font === 'soft' &&
+    $('.diary-link-font')?.textContent.includes('학과연구미팅'));
+
+  $('.diary-link-font').click();
+  ck('다시 누르면 손글씨로 보기 복원 버튼 제공', $('[data-ink-act="display"]')?.textContent === '손글씨로 보기');
+  $('[data-ink-act="display"]').click();
+  ck('손글씨로 보기 복원 시 원래 획이 다시 표시됨',
+    !$('.diary-ink [data-id="ink1"]').classList.contains('ink-hidden') && !$('.diary-link-font'));
+
+  // 4) 시간 변경 시: 원본에 변경 표시 + 새 시간에 바뀐 일정 글꼴 표시 + 원본 클릭 시 최신 정보
+  $('.diary-link-pill').click();
+  $('[data-ink-act="edit"]').click();
+  $('#ev-start').value = '16:30';
+  $('#evSaveBtn').click();
+
+  ck('일정 시각 변경 시 원래 필기 위치에 변경 표시(→ 16:30)가 붙고 새 시간 블록은 글꼴로 제목 표시',
+    $('.diary-link-pill.moved')?.textContent.includes('→ 16:30') &&
+    !$('.diary-block.event')?.classList.contains('ink-underlay') &&
+    $('.diary-block.event')?.dataset.font === 'soft');
+
+  $('.diary-link-pill.moved').click();
+  ck('원본 변경 배지를 누르면 최신 시간(16:30) 정보가 열림',
+    $('.diary-ink-info')?.textContent.includes('16:30') && $('.diary-ink-info-moved')?.textContent.includes('→ 16:30'));
+  $('.diary-ink-info .diary-tool-done').click();
+
+  // 5) PDF 내보내기에서 변경 표시 반영 및 inkLinks 동기화 병합 검증
+  const pdfTexts = [];
+  const ctx = {
+    font: '',
+    measureText: v => ({ width: String(v).length * 9 }),
+    fillText(v) { pdfTexts.push(String(v)); },
+    fillRect() {}, scale() {}, translate() {}, rotate() {}, save() {}, restore() {},
+    beginPath() {}, rect() {}, clip() {}, strokeRect() {}, stroke() {}, fill() {}
+  };
+  w.Path2D = class { constructor() {} };
+  w.HTMLCanvasElement.prototype.getContext = () => ctx;
+  w.HTMLCanvasElement.prototype.toBlob = fn => fn({ type: 'image/jpeg', arrayBuffer: async () => new w.Uint8Array([255, 216, 255, 217]).buffer });
+  w.URL.createObjectURL = () => 'blob:ink-link-pdf';
+  w.HTMLAnchorElement.prototype.click = () => {};
+  $('#diaryMore').click();
+  $('#diaryPdf').click();
+  await sleep(0);
+  ck('PDF 내보내기에도 원본 변경 표시(변경 → 16:30)와 새 시각 일정(16:30 학과연구미팅)이 함께 포함',
+    pdfTexts.some(t => t.includes('변경 → 16:30')) && pdfTexts.some(t => t.includes('16:30 학과연구미팅')));
+
+  const curState = JSON.parse(w.localStorage.getItem('flowdo.state.v1'));
+  const merged = w.mergeStates(curState, baseState({ updatedAt: curState.updatedAt + 100 }));
+  ck('구버전 기기와 동기화 병합해도 diaryAnchors가 유실되지 않음',
+    merged.diaryAnchors.length === 1 && merged.diaryAnchors[0].targetId === curState.diaryAnchors[0].targetId && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

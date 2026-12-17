@@ -453,6 +453,192 @@ function diaryLassoIds(items,side,loop){
   for(const item of items) if(item.side===side && item.points?.every(inside)) ids.push(item.id);
   return ids;
 }
+// 다이어리 필기 위치(724×912 고정 지면 좌표)에서 날짜·시각 후보를 추정한다(순수).
+// 경계에 걸친 필기는 ambiguous=true와 후보 배열을 함께 반환해 사용자가 직접 확인·선택하게 한다.
+function estimateDiaryInkSlot(mode, ds, side, box){
+  const safeBox = box && Number.isFinite(box.left) ? box : {left:0,right:0,top:0,bottom:0};
+  const bL=safeBox.left, bR=Math.max(bL+1,safeBox.right), bT=safeBox.top, bB=Math.max(bT+1,safeBox.bottom);
+  const y0=912*0.112, daysH=912-y0;
+  if(mode==='month'){
+    if(side===1){
+      return {kind:'task',date:null,dateCandidates:[ds],startMin:null,timeCandidates:[],duration:30,ambiguous:false,goalSection:bB<=912*0.304};
+    }
+    const gridY0=y0+daysH*0.057, gridH=912-gridY0;
+    const x0=724*0.031, x1=724*0.979, cw=(x1-x0)/7;
+    const cells=diaryMonthCells(ds), weeks=Math.max(1,cells.length/7), ch=gridH/weeks, ym=ds.slice(0,7);
+    const hits=[];
+    for(let i=0;i<cells.length;i++){
+      if(cells[i].slice(0,7)!==ym) continue;
+      const col=i%7, row=Math.floor(i/7);
+      const cx0=x0+col*cw, cx1=cx0+cw, cy0=gridY0+row*ch, cy1=cy0+ch;
+      const ow=Math.max(0,Math.min(bR,cx1)-Math.max(bL,cx0));
+      const oh=Math.max(0,Math.min(bB,cy1)-Math.max(bT,cy0));
+      if(ow>0&&oh>0) hits.push({date:cells[i],area:ow*oh});
+    }
+    hits.sort((a,b)=>b.area-a.area);
+    if(!hits.length || bT<gridY0-8){
+      return {kind:'event',date:hits[0]?.date||null,dateCandidates:hits.length?hits.slice(0,3).map(h=>h.date):[ds],startMin:null,timeCandidates:[],duration:60,ambiguous:true,goalSection:false};
+    }
+    const ambiguous=hits.length>=2 && hits[1].area>=hits[0].area*0.28;
+    const cands=hits.slice(0,3).map(h=>h.date);
+    return {kind:'event',date:hits[0].date,dateCandidates:cands,startMin:null,timeCandidates:[],duration:60,ambiguous,goalSection:false};
+  }
+  if(mode==='week'){
+    const ws=startOfWeekDS(ds), weekDays=Array.from({length:7},(_,i)=>addDaysDS(ws,i));
+    if(side===1){
+      return {kind:'task',date:null,dateCandidates:weekDays,startMin:null,timeCandidates:[],duration:30,ambiguous:false,goalSection:bB<=912*0.304};
+    }
+    const rh=daysH/7, hits=[];
+    for(let i=0;i<7;i++){
+      const ry0=y0+i*rh, ry1=ry0+rh;
+      const oh=Math.max(0,Math.min(bB,ry1)-Math.max(bT,ry0));
+      if(oh>0) hits.push({date:weekDays[i],oh});
+    }
+    hits.sort((a,b)=>b.oh-a.oh);
+    if(!hits.length || bB<=y0+4){
+      return {kind:'event',date:hits[0]?.date||null,dateCandidates:hits.length?hits.slice(0,2).map(h=>h.date):[ds],startMin:null,timeCandidates:[],duration:60,ambiguous:true,goalSection:false};
+    }
+    const ambiguous=hits.length>=2 && hits[1].oh>=hits[0].oh*0.28;
+    return {kind:'event',date:hits[0].date,dateCandidates:hits.slice(0,3).map(h=>h.date),startMin:null,timeCandidates:[],duration:60,ambiguous,goalSection:false};
+  }
+  // mode === 'day'
+  if(side===1){
+    return {kind:'task',date:ds,dateCandidates:[ds],startMin:null,timeCandidates:[],duration:30,ambiguous:false,goalSection:bB<=912*0.25};
+  }
+  const hourH=daysH/14, bH=bB-bT;
+  if(bB<=y0+4){
+    return {kind:'event',date:ds,dateCandidates:[ds],startMin:null,timeCandidates:[9*60,14*60],duration:60,ambiguous:true,goalSection:false};
+  }
+  if(bH>hourH*1.35){
+    const s0=tbClampMin(tbSnap(480+Math.max(0,bT-y0)/daysH*840,10),8,22,10);
+    const e0=Math.min(22*60,Math.max(s0+30,tbSnap(480+Math.min(daysH,bB-y0)/daysH*840,10)));
+    return {kind:'event',date:ds,dateCandidates:[ds],startMin:s0,timeCandidates:[s0],duration:e0-s0,ambiguous:false,goalSection:false};
+  }
+  const hits=[];
+  for(let h=8;h<22;h++){
+    const ry0=y0+(h-8)*hourH, ry1=ry0+hourH;
+    const oh=Math.max(0,Math.min(bB,ry1)-Math.max(bT,ry0));
+    if(oh>0) hits.push({hour:h,oh});
+  }
+  hits.sort((a,b)=>b.oh-a.oh);
+  if(!hits.length){
+    return {kind:'event',date:ds,dateCandidates:[ds],startMin:null,timeCandidates:[9*60,14*60],duration:60,ambiguous:true,goalSection:false};
+  }
+  if(hits.length>=2 && hits[1].oh>=hits[0].oh*0.32){
+    const lo=Math.min(hits[0].hour,hits[1].hour), hi=Math.max(hits[0].hour,hits[1].hour);
+    return {kind:'event',date:ds,dateCandidates:[ds],startMin:hits[0].hour*60,timeCandidates:[lo*60,lo*60+30,hi*60],duration:60,ambiguous:true,goalSection:false};
+  }
+  const h0=hits[0].hour, ry0=y0+(h0-8)*hourH;
+  const lower=bT>=ry0+hourH*0.48;
+  const startMin=h0*60+(lower?30:0);
+  const timeCandidates=lower?[h0*60+30,h0*60]:[h0*60,h0*60+30];
+  return {kind:'event',date:ds,dateCandidates:[ds],startMin,timeCandidates,duration:60,ambiguous:false,goalSection:false};
+}
+
+// 손글씨 텍스트에 적힌 시각 표현('오후 3시 연구실 미팅', '15:00~16:30 세미나')에서 제목과 시각 후보를 분리한다(순수).
+function parseInkTextHints(raw){
+  let text=String(raw||'').trim();
+  if(!text) return {title:'',startMin:null,duration:null};
+  let startMin=null, duration=null;
+  const toHour=(mer,h)=>{
+    let n=+h;
+    if(!Number.isFinite(n)||n<0||n>24) return null;
+    if(mer==='오후'||mer==='저녁'||mer==='밤'){ if(n>=1&&n<=11) n+=12; }
+    else if(mer==='낮'){ if(n>=1&&n<=6) n+=12; }
+    else if(mer==='오전'||mer==='아침'){ if(n===12) n=0; }
+    else if(!mer){ if(n>=1&&n<=6) n+=12; } // 일과 다이어리 관례: '3시 미팅' → 15:00
+    return n>=0&&n<24 ? n : null;
+  };
+  // 1) 15:00~16:30
+  text=text.replace(/(^|\s)([01]?\d|2[0-3]):([0-5]\d)\s*(?:~|-|–|부터)\s*([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/,(m,sp,h1,m1,h2,m2)=>{
+    const s=(+h1)*60+(+m1), e=(+h2)*60+(+m2);
+    startMin=s; if(e>s) duration=e-s;
+    return sp;
+  });
+  // 2) 오후 3시~4시 반
+  if(startMin==null){
+    text=text.replace(/(^|\s)(오전|오후|아침|낮|저녁|밤)?\s*(\d{1,2})시(?:\s*(반|([0-5]?\d)분))?\s*(?:~|-|–|부터)\s*(오전|오후|아침|낮|저녁|밤)?\s*(\d{1,2})시(?:\s*(반|([0-5]?\d)분))?(?=\s|$)/,(m,sp,mer1,h1,half1,m1,mer2,h2,half2,m2)=>{
+      const hh1=toHour(mer1,h1);
+      let hh2=toHour(mer2||mer1,h2);
+      if(hh1==null||hh2==null) return m;
+      const mm1=half1==='반'?30:(m1?+m1:0), mm2=half2==='반'?30:(m2?+m2:0);
+      const s=hh1*60+mm1;
+      let e=hh2*60+mm2;
+      if(!mer2 && e<=s && +h2>=1 && +h2<=11 && hh2<12) e+=12*60;
+      startMin=s; if(e>s) duration=e-s;
+      return sp;
+    });
+  }
+  // 3) 단일 HH:MM
+  if(startMin==null){
+    text=text.replace(/(^|\s)([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/,(m,sp,h1,m1)=>{
+      startMin=(+h1)*60+(+m1);
+      return sp;
+    });
+  }
+  // 4) 단일 '오후 3시 (반/30분)' 또는 '3시 미팅' ('3시간'은 뒤가 공백이 아니라 제외됨)
+  if(startMin==null){
+    text=text.replace(/(^|\s)(오전|오후|아침|낮|저녁|밤)?\s*(\d{1,2})시(?:\s*(반|([0-5]?\d)분))?(?=\s|$)/,(m,sp,mer,h1,half,m1)=>{
+      if(!mer && !half && !m1 && !/\S/.test(text.replace(m,' ').trim())) return m;
+      const hh=toHour(mer,h1);
+      if(hh==null) return m;
+      startMin=hh*60+(half==='반'?30:(m1?+m1:0));
+      return sp;
+    });
+  }
+  const cleaned=text.replace(/\s+/g,' ').trim();
+  return {title:cleaned||String(raw||'').trim(),startMin,duration};
+}
+
+// 필기 연결(inkLink)과 실제 일정/할 일의 현재 날짜·시간을 비교해 이동 여부와 표시 라벨을 계산한다(순수).
+function inkLinkScheduleState(link, target){
+  if(!link||!target) return {moved:false,curDate:null,curStart:null,curDuration:null,curAllDay:true,movedLabel:'',currentSummary:''};
+  let curDate=null, curStart=null, curDuration=null, curAllDay=true;
+  if(link.targetType==='event'){
+    curDate=target.startDate||null;
+    curAllDay=!!target.allDay;
+    curStart=curAllDay?null:(target.start!=null?target.start:null);
+    curDuration=curAllDay?null:(target.duration||60);
+  }else{
+    curDate=target.block?.date||target.due||null;
+    curStart=target.block?target.block.start:hhmmToMin(target.dueTime);
+    curDuration=target.block?.duration||target.estimate||null;
+    curAllDay=curStart==null;
+  }
+  const origDate=link.originDate||null;
+  const origStart=link.originStart!=null?link.originStart:null;
+  const dateMoved=origDate!==null && curDate!==origDate;
+  const timeMoved=origStart!==null && curStart!==origStart;
+  const timedFromSlot=origStart===null && curStart!==null && typeof link.periodKey==='string' && link.periodKey.startsWith('day:') && link.side===0;
+  const moved=dateMoved||timeMoved||timedFromSlot;
+  const fmtMD=ds=>{ if(!ds) return ''; const d=parseDS(ds); return `${d.getMonth()+1}/${d.getDate()}`; };
+  let movedLabel='';
+  if(moved){
+    if(dateMoved){
+      movedLabel='→ '+(curDate ? fmtMD(curDate)+(curStart!=null?' '+minToHHMM(curStart):'') : '날짜 미정');
+    }else if(curStart!=null){
+      movedLabel='→ '+minToHHMM(curStart);
+    }else{
+      movedLabel='→ 종일';
+    }
+  }
+  const sumBits=[];
+  if(curDate) sumBits.push(fmtMD(curDate));
+  if(curStart!=null) sumBits.push(minToHHMM(curStart)+(curDuration?` (${curDuration}분)`:''));
+  else if(link.targetType==='event'&&curAllDay) sumBits.push('종일');
+  return {moved,curDate,curStart,curDuration,curAllDay,movedLabel,currentSummary:sumBits.join(' · ')||'날짜 미지정'};
+}
+
+function liveInkLinkBox(link, itemsMap){
+  if(itemsMap && Array.isArray(link?.strokeIds)){
+    const strokes=link.strokeIds.map(id=>itemsMap.get(id)).filter(s=>s&&!s.emoji&&Array.isArray(s.points)&&s.points.length);
+    if(strokes.length) return {box:diaryInkBounds(strokes),hasStrokes:true,side:strokes[0].side};
+  }
+  const b=link?.box;
+  const valid=b&&Number.isFinite(b.left)&&Number.isFinite(b.top)&&Number.isFinite(b.right)&&Number.isFinite(b.bottom);
+  return {box:valid?b:{left:40,top:120,right:220,bottom:160},hasStrokes:false,side:link?.side||0};
+}
+
 function diaryInkBounds(strokes){
   let left=724,right=0,top=912,bottom=0;
   for(const {points,width} of strokes){
@@ -851,7 +1037,7 @@ function readDiaryInk(key,data,stickers){
 function stateSignature(state){
   const data={...state};
   delete data.updatedAt;
-  for(const key of ['tasks','projects','events','sessions','memos','folders','weeklyGoals','monthlyGoals','diaryNotes']){
+  for(const key of ['tasks','projects','events','sessions','memos','folders','weeklyGoals','monthlyGoals','diaryNotes','diaryAnchors']){
     if(Array.isArray(data[key])) data[key]=data[key].slice().sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
   }
   if(data.holidays) data.holidays=data.holidays.slice().sort();
@@ -933,6 +1119,7 @@ function mergeStates(local, remote){
     weeklyGoals: byId('weeklyGoals'),
     monthlyGoals: byId('monthlyGoals'),
     diaryNotes: byId('diaryNotes'),
+    diaryAnchors: byId('diaryAnchors'),
     holidays: [...new Set([...(L.holidays||[]), ...(R.holidays||[])])],
     deletions: tomb,
     updatedAt: Math.max(L.updatedAt||0, R.updatedAt||0)

@@ -784,7 +784,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-spread:after,.diary-dock:before{content:"";position:absolute;pointer-events:none;left:50%;top:0;bottom:0;width:88px;transform:translateX(-50%);background:linear-gradient(90deg,transparent,#79583009 26%,#79583018 48%,#4b361725 50%,#8f6d4b16 52%,transparent)}
 .diary-sheet{min-width:0;min-height:0;position:relative}
 /* 텍스트만 원래 너비에서 확대한다. 필기 SVG는 변환 밖에서 화면 배율에 맞춰 다시 그린다. */
-.diary-paper{width:calc(100% / var(--diary-scale));height:calc(100% / var(--diary-scale));transform:scale(var(--diary-scale));transform-origin:0 0}
+.diary-paper{position:relative;width:calc(100% / var(--diary-scale));height:calc(100% / var(--diary-scale));transform:scale(var(--diary-scale));transform-origin:0 0}
 .diary-content{height:100%;display:grid}
 .diary-left .diary-content{grid-template-rows:11.2% minmax(0,1fr);padding:0 4.2%}
 .diary-head{justify-content:center;gap:clamp(10px,1.6vw,24px);border-bottom:1px solid var(--edge)}
@@ -884,10 +884,11 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-eraser-ring{position:absolute;transform:translate(-50%,-50%);z-index:2}
 .diary-tools button[data-erase=part]:after{content:"";position:absolute;right:15%;top:12%;width:7px;height:7px;border:1px dashed currentColor;border-radius:50%}
 .diary-lasso{pointer-events:none;fill:#3777af10;stroke:#236298;stroke-width:1.5;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}
-.diary-tools .diary-lasso-info,.diary-tools .diary-lasso-done,.diary-tools .diary-lasso-copy,.diary-tools .diary-lasso-delete,
+.diary-tools .diary-lasso-info,.diary-tools .diary-lasso-register,.diary-tools .diary-lasso-done,.diary-tools .diary-lasso-copy,.diary-tools .diary-lasso-delete,
 .diary-tools .diary-lasso-paste[hidden],
 .has-lasso .diary-tools :is([data-tool=pen],[data-tool=marker],[data-tool=eraser],[data-tool=sticker]){display:none}
 .has-lasso .diary-lasso-info{display:block;order:1;white-space:nowrap;font-size:14px;color:var(--sub);margin:0 8px}
+.has-lasso .diary-tools .diary-lasso-register{display:grid;order:2;font-size:14px;min-width:54px;color:#1b528f;font-weight:650}
 .has-lasso .diary-tools [data-tool=color]{order:2;display:flex;justify-content:center;gap:7px;min-width:72px;font-size:14px}
 .has-lasso .diary-tools [data-tool=color]:after{content:"색상"}
 .has-lasso .diary-tools :is(.diary-lasso-copy,.diary-lasso-delete,.diary-lasso-done){display:grid;order:3;font-size:14px}
@@ -1034,8 +1035,45 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .pomo-at-title,.pomo-at-sub span,#pomoState.has-task,
 .rv-item-title,.rv-title,.sm-ev-title,.teum-pop-item-label,
 .diary-cell > span,.diary-entry-title > span,.diary-block > span,
-.diary-goal-title,.diary-agenda-title,.goal-picker .diary-choices button > span,
-#diaryNote,#f-title,#ev-title,.font-sample{font-family:var(--content-font)}
+.diary-goal-title,.diary-agenda-title,.goal-picker .diary-choices button > span,.diary-link-font-text,.diary-ink-info-title,
+#diaryNote,#f-title,#ev-title,#ink-reg-title,.font-sample{font-family:var(--content-font)}
+
+/* 다이어리 필기 ↔ 일정·할 일 연결 오버레이 및 등록/전환 팝업 */
+.diary-ink .ink-hidden{display:none}
+.diary .diary-block.ink-underlay > span{opacity:0}
+.diary-ink-links{position:absolute;inset:0;z-index:2;pointer-events:none}
+.diary.writing .diary-ink-links,.diary.writing .diary-ink-links *{pointer-events:none!important}
+.diary-link-anchor{position:absolute;pointer-events:none;display:flex;align-items:center}
+.diary-link-pill{pointer-events:auto;position:absolute;top:-11px;right:-4px;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;min-height:20px;border-radius:12px;background:#fffdf8ee;border:1px solid #8a9a9688;color:#2c4d63;font-size:11px;font-weight:600;line-height:1.2;white-space:nowrap;box-shadow:0 1px 3px #132c4214}
+.diary-link-pill:hover{background:#edf3ef;border-color:#536976}
+.diary-link-pill.done{color:#3c7d5e;border-color:#72a79099}
+.diary-link-pill.moved{background:#fff8eb;border-color:#c98a1a99;color:#9a6210}
+.diary-link-font{pointer-events:auto;width:100%;min-height:24px;display:flex;align-items:center;gap:5px;text-align:left;padding:2px 6px;border-radius:6px;background:#fbf7efcc;color:var(--navy);font-size:clamp(13px,1.15vw,17px);line-height:1.25}
+.diary-link-font:hover{background:#f0ece1}
+.diary-link-font.finished .diary-link-font-text{text-decoration:line-through;color:var(--sub)}
+.diary-link-font.moved .diary-link-font-text{color:var(--sub);opacity:.82}
+.diary-link-font-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+
+.diary-ink-reg,.diary-ink-info{top:50%;left:50%;transform:translate(-50%,-50%);width:min(380px,calc(100% - 24px));display:flex;flex-direction:column;gap:10px;color:#132c42}
+.diary-ink-reg h2,.diary-ink-info h2{font-size:17px;margin:0}
+.diary-ink-tabs{display:flex;border:1px solid #c7c4be;border-radius:9px;padding:2px;background:#f5f1e8}
+.diary-ink-tabs button{flex:1;min-height:32px;border-radius:7px;font-size:13.5px;font-weight:550}
+.diary-ink-tabs button.on{background:#142e45;color:#fff}
+.diary-ink-ambig{font-size:12.5px;line-height:1.45;padding:7px 10px;border-radius:9px;background:#fff7e6;border:1px solid #e2be78;color:#87550d}
+.diary-ink-cands{display:flex;flex-wrap:wrap;gap:5px}
+.diary-ink-cands button{min-height:28px;padding:2px 9px;border-radius:14px;border:1px solid #c7c4be;background:#fff;font-size:12px}
+.diary-ink-cands button.on{border-color:#142e45;background:#e8eef3;color:#142e45;font-weight:600}
+.diary-ink-field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--sub)}
+.diary-ink-field input,.diary-ink-field select{width:100%;min-height:36px;padding:6px 10px;border-radius:9px;border:1px solid #c7c4be;background:#fff;color:#132c42;font-size:14px}
+.diary-ink-row{display:flex;gap:8px;align-items:flex-end}
+.diary-ink-row > *{flex:1;min-width:0}
+.diary-ink-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.diary-ink-foot button,.diary-ink-info-acts button{min-height:36px;padding:0 13px;border-radius:9px;border:1px solid #c7c4be;font-size:13.5px}
+.diary-ink-foot button.primary,.diary-ink-info-acts button.primary{background:#142e45;border-color:#142e45;color:#fff;font-weight:600}
+.diary-ink-info-title{font-size:17px;font-weight:600;color:#132c42;line-height:1.35;word-break:keep-all}
+.diary-ink-info-meta{font-size:13px;color:var(--sub);line-height:1.5}
+.diary-ink-info-moved{font-size:12.5px;padding:6px 10px;border-radius:8px;background:#fff7e6;border:1px solid #e2be78;color:#87550d}
+.diary-ink-info-acts{display:flex;flex-wrap:wrap;gap:6px}
 
 /* 설정 — 일정·할 일 글꼴 선택 카드 */
 .font-pick-list{display:flex;flex-direction:column;gap:8px}
