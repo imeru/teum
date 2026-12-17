@@ -111,10 +111,14 @@
     let saved={}; try{ saved=JSON.parse(localStorage.getItem(CFG_KEY))||{}; }catch(e){}
     return Object.assign({}, DEFAULT_CLOUD, saved);
   }
+  function safeSetItem(key, val){
+    try{ localStorage.setItem(key, val); return true; }
+    catch(err){ console.warn('로컬 저장 실패', err); toast('브라우저 저장 공간이 부족해 저장하지 못했습니다.'); return false; }
+  }
   function save(){
     localPristine=false; // 사용자가 편집함 → 더 이상 데모 시드 아님
     state.updatedAt = Date.now();
-    localStorage.setItem(accountKey(LS_KEY), JSON.stringify(state));
+    safeSetItem(accountKey(LS_KEY), JSON.stringify(state));
     scheduleSync();
   }
 
@@ -189,7 +193,7 @@
   function setView(v, filter=null){
     currentView=v; currentFilter=filter;
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v && !filter));
-    if(!filter && RESTORABLE_VIEWS.has(v)) localStorage.setItem('flowdo.lastview', v);
+    if(!filter && RESTORABLE_VIEWS.has(v)) try{ localStorage.setItem('flowdo.lastview', v); }catch(_){}
     closeSidebar();
     render();
   }
@@ -814,9 +818,16 @@
   // 삭제 = 휴지통으로 이동(보관). 완전 삭제는 purgeMemo/emptyTrash에서 tombstone 처리.
   function delMemo(id){
     const m=(state.memos||[]).find(x=>x.id===id); if(!m) return;
+    const prevTrashed=m.trashedAt||0, prevEdit=editingMemoId;
     m.trashedAt=Date.now(); m.updatedAt=Date.now();
     if(editingMemoId===id) editingMemoId=null;
     save(); render();
+    toast('메모를 휴지통으로 옮겼습니다.', ()=>{
+      const cur=(state.memos||[]).find(x=>x.id===id); if(!cur) return;
+      cur.trashedAt=prevTrashed; cur.updatedAt=Date.now();
+      if(prevEdit===id) editingMemoId=id;
+      save(); render();
+    });
   }
   // sortTasks·추천점수·describeEvent·isPastEvent·설치헬퍼는 logic.js로 분리됨
 
@@ -913,19 +924,9 @@
   }
 
   function quickAdd(raw, forceStatus){
-    let title=raw, priority=4, tags=[], projectId='', due=null, status= forceStatus || (currentView==='inbox'?'inbox':'next');
-    let prioSet=false; // 사용자가 !n으로 우선순위를 직접 지정했는지 — 자동 규칙이 덮지 않도록 추적
-    // priority !1..!4
-    title=title.replace(/!([1-4])/g,(m,p)=>{priority=+p;prioSet=true;return '';});
-    // tags @x
-    title=title.replace(/@(\S+)/g,(m,t)=>{tags.push('@'+t);return '';});
-    // project #name (rest of token, allow spaces if matches existing)
-    const pm=title.match(/#([^\n!]+)$/);
-    if(pm){ const name=pm[1].trim(); const p=state.projects.find(x=>x.name.toLowerCase()===name.toLowerCase()); if(p){projectId=p.id; title=title.replace(pm[0],'');} }
-    // dates
-    if(/오늘/.test(title)){ due=todayStr(); title=title.replace(/오늘/,''); }
-    else if(/내일/.test(title)){ const d=new Date(); d.setDate(d.getDate()+1); due=todayStr(d); title=title.replace(/내일/,''); }
-    title=title.replace(/\s+/g,' ').trim();
+    const parsed=parseQuickAdd(raw, state.projects, todayStr());
+    let {title,priority,prioSet,tags,projectId,due}=parsed;
+    let status= forceStatus || (currentView==='inbox'?'inbox':'next');
     if(!title) return;
     // contextual defaults from current view (forceStatus가 있으면 그것 우선)
     if(!forceStatus){
@@ -940,20 +941,21 @@
     if(!prioSet && auto.priority!=null) priority=auto.priority;
     const estimate = auto.estimate!=null ? auto.estimate : null;
     const weight = auto.weight!=null ? auto.weight : null;
-    state.tasks.push({id:uid(),title,notes:'',status,priority,tags:[...new Set(tags)],projectId,due,estimate,weight,block:null,createdAt:Date.now(),updatedAt:Date.now(),completedAt:null});
+    state.tasks.push({id:uid(),title,notes:'',status,priority,tags:[...new Set(tags)],projectId,due,dueTime:null,repeat:null,estimate,weight,subtasks:[],block:null,createdAt:Date.now(),updatedAt:Date.now(),completedAt:null});
     save(); render();
   }
 
   function taskRow(t){
     const pc = t.priority<=3?`p${t.priority}`:'';
-    const node=el(`<div class="task ${isDone(t)?'done':''}" draggable="true">
-      <button class="check ${pc}">${isDone(t)?'✓':''}</button>
+    const done=isDone(t);
+    const node=el(`<div class="task ${done?'done':''}" draggable="true">
+      <button class="check ${pc}">${done?'✓':''}</button>
       <div class="task-body">
         <div class="task-title"></div>
         <div class="task-meta"></div>
       </div>
       <div class="task-actions">
-        <button class="iconbtn" data-act="pomo" title="뽀모도로 시작">${svgIco('pomo')}</button>
+        ${done?'':`<button class="iconbtn" data-act="pomo" title="뽀모도로 시작">${svgIco('pomo')}</button>`}
         <button class="iconbtn" data-act="edit" title="편집">${svgIco('note')}</button>
         <button class="iconbtn" data-act="del" title="삭제">${svgIco('trash')}</button>
       </div>
@@ -970,7 +972,7 @@
     (t.tags||[]).forEach(tag=>{ const c=el(`<span class="chip tag">${esc(tag)}</span>`); c.addEventListener('click',e=>{e.stopPropagation();setView('tag',{type:'tag',value:tag});}); meta.appendChild(c); });
 
     node.querySelector('.check').addEventListener('click',e=>{e.stopPropagation();toggleDone(t.id);});
-    node.querySelector('[data-act="pomo"]').addEventListener('click',e=>{e.stopPropagation();startPomoForTask(t.id);});
+    node.querySelector('[data-act="pomo"]')?.addEventListener('click',e=>{e.stopPropagation();startPomoForTask(t.id);});
     node.querySelector('[data-act="edit"]').addEventListener('click',e=>{e.stopPropagation();openTask(t.id);});
     node.querySelector('[data-act="del"]').addEventListener('click',e=>{e.stopPropagation();delTask(t.id);});
     node.querySelector('.task-title').addEventListener('click',()=>openTask(t.id));
@@ -2543,7 +2545,7 @@
       positionPanel();
       selected=id; nodes.get(id)?.classList.add('chosen');
       const remove=`<button aria-label="스티커 삭제" data-remove>${svgIco('trash')}</button>`;
-      const direct=kind==='touch'||navigator.maxTouchPoints>0;
+      const direct=kind==='touch'||(kind!=='mouse'&&navigator.maxTouchPoints>0);
       const popup=diaryPopup(direct?`<span>두 손가락으로 크기 조절과 회전</span><div class="diary-sticker-buttons">${remove}${doneButton}</div>`:`<div class="diary-sticker-actions">
         <button aria-label="작게" data-size="-10">−</button><button aria-label="크게" data-size="10">＋</button>
         <button aria-label="반시계 방향 회전" title="왼쪽으로 15°" data-turn="-15">↺</button>
@@ -4122,6 +4124,19 @@
   let evColor='#0d9488';
   let editingEventId=null;
   let showPastEvents=false;
+  function delEvent(id){
+    const ev=(state.events||[]).find(x=>x.id===id); if(!ev) return;
+    const snap=JSON.parse(JSON.stringify(ev));
+    state.events=(state.events||[]).filter(x=>x.id!==id);
+    if(!state.deletions) state.deletions={};
+    state.deletions[id]=Date.now();
+    save(); render();
+    toast('일정을 삭제했습니다.', ()=>{
+      if(!(state.events||[]).some(x=>x.id===id)) (state.events=state.events||[]).push({...snap,updatedAt:Date.now()});
+      if(state.deletions) delete state.deletions[id];
+      save(); render();
+    });
+  }
   // describeEvent·isPastEvent → logic.js
   function renderEventList(){
     const host=$('#eventList'); if(!host) return; host.innerHTML='';
@@ -4134,7 +4149,7 @@
         <span class="ev-info" style="cursor:pointer"><b>${esc(ev.title)}</b><small>${esc(describeEvent(ev))}</small></span>
         <button class="iconbtn" title="삭제">✕</button></div>`);
       row.querySelector('.ev-info').onclick=()=>openEvent(ev.id);
-      row.querySelector('button').onclick=()=>{ state.events=state.events.filter(x=>x.id!==ev.id); if(!state.deletions)state.deletions={}; state.deletions[ev.id]=Date.now(); save(); renderPlan(); };
+      row.querySelector('button').onclick=()=>delEvent(ev.id);
       host.appendChild(row);
     };
     if(!current.length && !showPastEvents) host.appendChild(el(`<div class="note" style="padding:4px 2px">예정된 일정이 없습니다.</div>`));
@@ -4414,7 +4429,7 @@
     state.tasks.forEach(t=>{ if(t.projectId===pid){ t.projectId=''; t.updatedAt=Date.now(); } });
     state.projects=state.projects.filter(x=>x.id!==pid);
     if(!state.deletions)state.deletions={}; state.deletions[pid]=Date.now(); // tombstone(동기화 병합용)
-    save(); setView('next');
+    save(); setView('gtdboard');
   }
 
   // ---------- 알림 (포그라운드 — 앱이 켜져 있을 때) ----------
@@ -4569,8 +4584,9 @@
     const daySessions=(state.sessions||[]).filter(s=>s.date===reviewDate);
     const focusMin=daySessions.reduce((a,b)=>a+(b.duration||0),0);
     const leftover=sortTasks(state.tasks.filter(t=>!isDone(t)&&t.due&&t.due<=reviewDate));
+    const isToday=reviewDate===todayStr();
     const headline = completed.length
-      ? `오늘 ${completed.length}개를 해냈어요`
+      ? (isToday ? `오늘 ${completed.length}개를 해냈어요` : `${d.getMonth()+1}월 ${d.getDate()}일에 ${completed.length}개를 해냈어요`)
       : '아직 완료한 일이 없어요. 작은 한 걸음부터.';
     const wrap=el(`<div class="review">
       <div class="rv-head">
@@ -4589,9 +4605,9 @@
       <div class="rv-sec" id="rvLeft"></div>
     </div>`);
     content.appendChild(wrap);
-    wrap.querySelector('#rvPrev').onclick=()=>{const x=new Date(reviewDate);x.setDate(x.getDate()-1);reviewDate=todayStr(x);renderReview();};
-    wrap.querySelector('#rvNext').onclick=()=>{const x=new Date(reviewDate);x.setDate(x.getDate()+1);reviewDate=todayStr(x);renderReview();};
-    wrap.querySelector('#rvToday').onclick=()=>{reviewDate=todayStr();renderReview();};
+    wrap.querySelector('#rvPrev').onclick=()=>{ reviewDate=addDaysDS(reviewDate,-1); renderReview(); };
+    wrap.querySelector('#rvNext').onclick=()=>{ reviewDate=addDaysDS(reviewDate,1); renderReview(); };
+    wrap.querySelector('#rvToday').onclick=()=>{ reviewDate=todayStr(); renderReview(); };
 
     const doneSec=wrap.querySelector('#rvDone');
     doneSec.appendChild(el(`<h3>${svgIco('done')} 완료한 일</h3>`));
@@ -4603,12 +4619,22 @@
     leftSec.appendChild(leftHead);
     if(!leftover.length){ leftSec.appendChild(el(`<div class="note">남은 일이 없습니다. 깔끔하네요!</div>`)); }
     else {
+      const nd=addDaysDS(reviewDate,1);
+      const rollover=(list,msg)=>{
+        const prev=list.map(t=>({id:t.id,due:t.due}));
+        list.forEach(t=>{ t.due=nd; t.updatedAt=Date.now(); });
+        save(); renderReview();
+        toast(msg,()=>{
+          prev.forEach(({id,due})=>{ const cur=state.tasks.find(x=>x.id===id); if(cur){ cur.due=due; cur.updatedAt=Date.now(); } });
+          save(); render();
+        });
+      };
       const btn=el(`<button class="btn sm">전부 내일로 이월</button>`);
-      btn.onclick=()=>{ const x=new Date(reviewDate);x.setDate(x.getDate()+1); const nd=todayStr(x); leftover.forEach(t=>{t.due=nd;t.updatedAt=Date.now();}); save(); renderReview(); };
+      btn.onclick=()=>rollover(leftover,`${leftover.length}개를 다음 날로 옮겼습니다.`);
       leftHead.querySelector('.h3-act').appendChild(btn);
       leftover.forEach(t=>{
         const row=el(`<div class="rv-item"><span style="flex:1">${esc(t.title)} ${isOverdue(t.due)?'<span class="pt-badge">밀림</span>':''}</span><button class="btn sm" data-a="tomorrow">내일로</button></div>`);
-        row.querySelector('[data-a="tomorrow"]').onclick=()=>{ const x=new Date(reviewDate);x.setDate(x.getDate()+1); t.due=todayStr(x); t.updatedAt=Date.now(); save(); renderReview(); };
+        row.querySelector('[data-a="tomorrow"]').onclick=()=>rollover([t],'다음 날로 옮겼습니다.');
         leftSec.appendChild(row);
       });
     }
@@ -4686,13 +4712,22 @@
     leftSec.appendChild(leftHead);
     if(!leftover.length){ leftSec.appendChild(el(`<div class="note">남은 일이 없습니다. 깔끔하네요!</div>`)); }
     else {
-      const nextMon=addDaysDS(ws,7);
+      const nextMon=addDaysDS(ws,8);
+      const rolloverWeek=(list,msg)=>{
+        const prev=list.map(t=>({id:t.id,due:t.due}));
+        list.forEach(t=>{ t.due=nextMon; t.updatedAt=Date.now(); });
+        save(); renderWeekReview();
+        toast(msg,()=>{
+          prev.forEach(({id,due})=>{ const cur=state.tasks.find(x=>x.id===id); if(cur){ cur.due=due; cur.updatedAt=Date.now(); } });
+          save(); render();
+        });
+      };
       const btn=el(`<button class="btn sm">전부 다음 주로 이월</button>`);
-      btn.onclick=()=>{ leftover.forEach(t=>{t.due=nextMon;t.updatedAt=Date.now();}); save(); renderWeekReview(); };
+      btn.onclick=()=>rolloverWeek(leftover,`${leftover.length}개를 다음 주로 옮겼습니다.`);
       leftHead.querySelector('.h3-act').appendChild(btn);
       leftover.forEach(t=>{
         const row=el(`<div class="rv-item"><span style="flex:1">${esc(t.title)} ${isOverdue(t.due)?'<span class="pt-badge">밀림</span>':''}</span><button class="btn sm" data-a="next">다음 주로</button></div>`);
-        row.querySelector('[data-a="next"]').onclick=()=>{ t.due=nextMon; t.updatedAt=Date.now(); save(); renderWeekReview(); };
+        row.querySelector('[data-a="next"]').onclick=()=>rolloverWeek([t],'다음 주로 옮겼습니다.');
         leftSec.appendChild(row);
       });
     }
@@ -5566,7 +5601,7 @@
         const remoteSig=stateSignature(remote);
         // 갓 시드된 데모 상태(편집 전)면 병합하지 않고 서버로 '교체' — 데모 데이터가 기기마다 합쳐져
         // 중복 생기는 것을 방지(데모는 보존할 사용자 데이터가 아님).
-        if(localPristine){ state=remote; localPristine=false; syncBase=received; lastSyncSig=remoteSig; localStorage.setItem(accountKey(LS_KEY),JSON.stringify(state)); render(); if(manual) toast('서버에서 불러왔습니다.'); return; }
+        if(localPristine){ state=remote; localPristine=false; syncBase=received; lastSyncSig=remoteSig; safeSetItem(accountKey(LS_KEY),JSON.stringify(state)); render(); if(manual) toast('서버에서 불러왔습니다.'); return; }
         // 게이트를 updated_at 비교가 아니라 '내용 차이'로 — mergeStates가 항목별 충돌 안전 병합이라
         // 로컬 updatedAt이 더 커도(다른 항목을 최근 수정) 원격의 다른 변경을 병합해야 함.
         const localSig=stateSignature(state);
@@ -5578,7 +5613,7 @@
         syncBase=received;
         state=merged;
         if(localContributed) state.updatedAt=Date.now();
-        localStorage.setItem(accountKey(LS_KEY),JSON.stringify(state));
+        safeSetItem(accountKey(LS_KEY),JSON.stringify(state));
         if(changed||manual) render();
         if(localContributed) cloudPush(false);          // 병합본을 서버로 반영(convergence)
         else lastSyncSig=mergedSig;                     // 서버와 동일 → 재업로드 방지
@@ -5640,7 +5675,8 @@
   $('#projCancelBtn').onclick=()=>$('#projOverlay').classList.remove('show');
   $('#evSaveBtn').onclick=saveEvent;
   $('#evCancelBtn').onclick=()=>$('#eventOverlay').classList.remove('show');
-  $('#evDeleteBtn').onclick=()=>{ if(editingEventId){ state.events=(state.events||[]).filter(x=>x.id!==editingEventId); if(!state.deletions)state.deletions={}; state.deletions[editingEventId]=Date.now(); save(); $('#eventOverlay').classList.remove('show'); render(); } };
+  $('#evDeleteBtn').onclick=()=>{ if(editingEventId){ const id=editingEventId; $('#eventOverlay').classList.remove('show'); delEvent(id); } };
+  $('#p-name').addEventListener('keydown',e=>{ if(isEnterKey(e)){ e.preventDefault(); saveProject(); } });
   $('#ev-freq').onchange=updateEventModalVisibility;
   $('#ev-allday').onchange=updateEventModalVisibility;
   $('#f-add-sub').onclick=addSubtask;
@@ -5651,16 +5687,38 @@
   document.querySelectorAll('#weightPick button').forEach(b=>b.onclick=()=>setWeight(selectedWeight===b.dataset.w?null:b.dataset.w)); // 재클릭=해제(null)
   document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('show');}));
   document.addEventListener('keydown',e=>{
-    if(e.key==='Escape' && currentView==='diary' && !$('.overlay.show')){
-      if($('.diary-popup')) $('.diary-popup').remove();
-      else if($('#sidebar.open')) closeSidebar();
-      else if(diaryPen.tool!=='select') $('.diary [data-tool="select"]').click();
-      else if(diaryFocus) $('.diary-restore').click();
+    const ae=document.activeElement;
+    const typing=!!(ae && (ae.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName||'')));
+    const hasModal=!!document.querySelector('.overlay.show');
+    const gated=!!document.querySelector('#authGate.show');
+    if(e.key==='Escape'){
+      if(hasModal){ closeTask(); $('#projOverlay').classList.remove('show'); $('#eventOverlay').classList.remove('show'); return; }
+      if(currentView==='diary'){
+        if($('.diary-popup')) $('.diary-popup').remove();
+        else if($('#sidebar.open')) closeSidebar();
+        else if($('.diary.has-lasso')) $('.diary-lasso-done')?.click();
+        else if(diaryPen.tool!=='select') $('.diary [data-tool="select"]').click();
+        else if(diaryFocus) $('.diary-restore').click();
+        return;
+      }
+      if($('#sidebar.open')){ closeSidebar(); return; }
+      if(currentView==='memo' && editingMemoId){ editingMemoId=null; render(); return; }
       return;
     }
-    if(e.key==='Escape'){ closeTask(); $('#projOverlay').classList.remove('show'); $('#eventOverlay').classList.remove('show'); }
-    if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&$('#taskOverlay').classList.contains('show')) saveTask();
-    if(e.key==='n'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&!$('#taskOverlay').classList.contains('show')){ e.preventDefault(); openTask(null); }
+    if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){
+      if($('#taskOverlay').classList.contains('show')) saveTask();
+      else if($('#projOverlay').classList.contains('show')) saveProject();
+      else if($('#eventOverlay').classList.contains('show')) saveEvent();
+      return;
+    }
+    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!hasModal&&!gated){
+      e.preventDefault(); setView('search'); requestAnimationFrame(()=>$('#searchInput')?.focus()); return;
+    }
+    if(e.metaKey||e.ctrlKey||e.altKey||typing||hasModal||gated) return;
+    if(e.key==='/' && !(currentView==='diary'&&isWriting())){
+      e.preventDefault(); setView('search'); requestAnimationFrame(()=>$('#searchInput')?.focus()); return;
+    }
+    if(e.key==='n' && !(currentView==='diary'&&isWriting())){ e.preventDefault(); openTask(null); }
   });
 
   // ---------- Service worker ----------

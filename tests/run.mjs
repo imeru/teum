@@ -4148,6 +4148,117 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── Phase 1: P0 버그·단축키·터치·저장 안전성 ─────────────────────────
+{
+  section('Phase 1: P0 버그 수정과 안정성');
+  const { window: w, $, $$, getErr } = boot(baseState({
+    projects: [{ id: 'p1', name: '논문 투고', color: '#4f6da3', updatedAt: 1 }],
+    tasks: [
+      { id: 'done1', title: '끝낸일', status: 'done', completedAt: Date.now(), priority: 2, tags: [], createdAt: 1, updatedAt: 1 },
+      { id: 'left1', title: '미완료할일', status: 'next', due: todayDS, priority: 2, tags: [], createdAt: 1, updatedAt: 1 },
+    ],
+    events: [{ id: 'ev1', title: '정기회의', freq: 'weekly', days: [1], start: 600, duration: 60, startDate: todayDS, endMode: 'never', updatedAt: 1 }],
+    memos: [{ id: 'm1', title: '메모1', body: '내용', html: '<p>내용</p>', folderId: '', pinned: false, trashedAt: 0, createdAt: 1, updatedAt: 1 }],
+  }), { lastAuth: { id: 'u1', email: 'test@example.com' } });
+  // 1) parseQuickAdd: #프로젝트 + 오늘/내일 순서 및 단어 경계
+  const p1 = w.parseQuickAdd('보고서 작성 !1 @연구 #논문 투고 오늘', [{ id: 'p1', name: '논문 투고' }], '2026-06-17');
+  ck('빠른 추가 #프로젝트 뒤 오늘 표기도 프로젝트·마감일 동시 매칭',
+    p1.title === '보고서 작성' && p1.priority === 1 && p1.tags.join() === '@연구' && p1.projectId === 'p1' && p1.due === '2026-06-17');
+  const p2 = w.parseQuickAdd('오늘의 일기 쓰기 내일', [], '2026-06-17');
+  ck('단어 내부 오늘 유지하고 독립 토큰 내일만 마감일로 해석',
+    p2.title === '오늘의 일기 쓰기' && p2.due === '2026-06-18');
+
+  // 2) contenteditable에서 n 입력 시 할 일 모달 미호출, Ctrl+K/슬래시 검색, Esc 닫기
+  const ce = w.document.createElement('div');
+  ce.contentEditable = 'true';
+  ce.tabIndex = 0;
+  w.document.body.appendChild(ce);
+  Object.defineProperty(ce, 'isContentEditable', { value: true });
+  ce.focus();
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+  ck('contenteditable 편집 중 n 입력이 새 할 일 모달을 열지 않음', !$('#taskOverlay').classList.contains('show'));
+  ce.remove();
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }));
+  ck('Ctrl+n 조합은 새 할 일 모달을 열지 않음', !$('#taskOverlay').classList.contains('show'));
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: '/', bubbles: true }));
+  ck('슬래시 단축키로 검색 화면 이동', $('#viewTitle').textContent === '검색');
+  $('#menuBtn').click();
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  ck('Esc로 열린 사이드바 닫기', !$('#sidebar').classList.contains('open'));
+  $('#addProjectBtn').click();
+  $('#p-name').value = '엔터프로젝트';
+  $('#p-name').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  ck('프로젝트 모달 Enter로 바로 추가', !$('#projOverlay').classList.contains('show') &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).projects.some(p => p.name === '엔터프로젝트'));
+
+  // 3) 완료 뷰 뽀모도로 버튼 제거
+  $('.nav[data-view="done"]').click();
+  ck('완료 뷰에는 뽀모도로 시작 버튼이 없음', !$('.task [data-act="pomo"]'));
+
+  // 4) 일일 리뷰 시간대 무관 날짜 이동, 과거 헤드라인, 이월 실행 취소
+  $('.nav[data-view="review"]').click();
+  const baseHead = $('.rv-head strong').textContent;
+  $('#rvNext').click();
+  const nextHead = $('.rv-head strong').textContent;
+  $('#rvPrev').click();
+  ck('일일 리뷰 다음/이전 날 이동이 시간대와 무관하게 1일씩 동작', nextHead !== baseHead && $('.rv-head strong').textContent === baseHead);
+  $('#rvPrev').click();
+  const yestTasks = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks;
+  yestTasks.find(t => t.id === 'done1').completedAt = w.parseDS(w.addDaysDS(todayDS, -1)).getTime() + 43200000;
+  $('#rvToday').click();
+  const prevDue = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'left1').due;
+  $('[data-a="tomorrow"]').click();
+  const rolledDue = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'left1').due;
+  ck('일일 리뷰 내일로 이월이 정확히 +1일이고 실행 취소 토스트 제공', rolledDue === w.addDaysDS(todayDS, 1) && !!$('.toast-undo'));
+  $('.toast-undo').click();
+  ck('이월 실행 취소로 원래 마감일 복원', JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'left1').due === prevDue);
+
+  // 5) 메모 휴지통 이동 및 일정 삭제 실행 취소
+  $('.nav[data-view="memo"]').click();
+  $('.memo-card [data-act="del"]').click();
+  ck('메모 휴지통 이동 시 실행 취소 토스트 제공', !!$('.toast-undo') && JSON.parse(w.localStorage.getItem('flowdo.state.v1')).memos[0].trashedAt > 0);
+  $('.toast-undo').click();
+  ck('메모 휴지통 이동 실행 취소 복원', JSON.parse(w.localStorage.getItem('flowdo.state.v1')).memos[0].trashedAt === 0);
+  $('.nav[data-view="plan"]').click();
+  $('#eventList .event-row button').click();
+  ck('일정 삭제 시 실행 취소 토스트 제공', !!$('.toast-undo') && JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.length === 0);
+  $('.toast-undo').click();
+  ck('일정 삭제 실행 취소 복원 및 tombstone 제거', JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.length === 1 &&
+    !JSON.parse(w.localStorage.getItem('flowdo.state.v1')).deletions?.ev1);
+
+  // 6) 프로젝트 삭제 후 gtdboard로 안전 이동
+  w.confirm = () => true;
+  $$('#projectNav .nav')[0].click();
+  $('#projDelBtn').click();
+  ck('프로젝트 삭제 후 사이드바에 존재하는 GTD 보드로 이동', $('#viewTitle').textContent === 'GTD 보드' &&
+    $('.nav[data-view="gtdboard"]').classList.contains('active'));
+
+  // 7) 터치 노트북에서 마우스로 스티커 클릭 시 mouseControls 표시
+  Object.defineProperty(w.navigator, 'maxTouchPoints', { value: 10, configurable: true });
+  $('.nav[data-view="diary"]').click();
+  const layer = $('.diary-ink');
+  layer.getBoundingClientRect = () => new w.DOMRect(0, 0, 724, 912);
+  $('[data-tool="sticker"]').click(); $('[data-art="deco-star"]').click();
+  for (const type of ['pointerdown', 'pointerup']) {
+    const ev = new w.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 250, clientY: 250 });
+    Object.defineProperties(ev, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+    layer.dispatchEvent(ev);
+  }
+  ck('터치 노트북에서도 마우스로 스티커를 다루면 크기·회전 컨트롤 표시',
+    !!$('.diary-sticker-edit [data-size="10"]') && !!$('.diary-sticker-edit [data-turn="15"]'));
+
+  // 8) localStorage 저장 용량 초과 예외 방어
+  $('.nav[data-view="today"]').click();
+  const origSet = w.Storage.prototype.setItem;
+  w.Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); };
+  $('#quickInput').value = '용량초과테스트';
+  $('#quickInput').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  w.Storage.prototype.setItem = origSet;
+  ck('localStorage 저장 실패 시 앱이 멈추지 않고 경고 토스트 표시',
+    !getErr() && $('.toast')?.textContent.includes('저장 공간'));
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

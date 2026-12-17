@@ -167,6 +167,24 @@ function plainEnterLine(evt, formats, lineEmpty){
   return true;
 }
 
+// 빠른 추가 한 줄 문법 파서 — 날짜 토큰을 먼저 떼어내 '#프로젝트 오늘' 순서에서도 프로젝트 매칭이 깨지지 않게 한다.
+function parseQuickAdd(raw, projects, todayDS){
+  let title=String(raw||''), priority=4, prioSet=false, tags=[], projectId='', due=null;
+  title=title.replace(/(^|\s)!([1-4])(?=\s|$)/g,(m,sp,p)=>{ priority=+p; prioSet=true; return sp; });
+  title=title.replace(/(^|\s)@(\S+)/g,(m,sp,t)=>{ tags.push('@'+t); return sp; });
+  // 단어 경계로 매칭해 '오늘의 일기' 같은 일반 명사를 훼손하지 않는다.
+  if(/(^|\s)오늘(?=\s|$)/.test(title)){ due=todayDS; title=title.replace(/(^|\s)오늘(?=\s|$)/,'$1'); }
+  else if(/(^|\s)내일(?=\s|$)/.test(title)){ due=addDaysDS(todayDS,1); title=title.replace(/(^|\s)내일(?=\s|$)/,'$1'); }
+  const pm=title.match(/#([^\n!]+)$/);
+  if(pm){
+    const name=pm[1].trim();
+    const p=(projects||[]).find(x=>x.name.toLowerCase()===name.toLowerCase());
+    if(p){ projectId=p.id; title=title.slice(0,pm.index); }
+  }
+  title=title.replace(/\s+/g,' ').trim();
+  return {title,priority,prioSet,tags:[...new Set(tags)],projectId,due};
+}
+
 // 자동 규칙 매칭(순수): 제목에 규칙의 키워드가 부분 문자열로 들어 있으면 그 규칙의 기본값을 얻는다.
 // kw는 쉼표로 여러 개 지정 가능(예: '논문 리뷰, Paper review, PaperReview'). 대소문자 무시(영문 자동).
 // 여러 규칙이 걸리면 '매칭된 키워드가 긴(더 구체적인)' 규칙이 필드별로 이긴다. 값이 정해진 필드만 반환(없으면 {}).

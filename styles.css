@@ -1,7 +1,8 @@
 /* 틈(TEUM) 스타일 — index.html에서 분리 */
 :root{
+  color-scheme:light dark;
   /* 중립 우선 — 색은 의미를 전달할 때만 (초록=진전, 파랑=집중, 앰버=주의, 빨강=지연) */
-  --bg:#f7f7f4; --panel:#ffffff; --panel-2:#f3f3ee; --border:#eae9e3;
+  --bg:#f7f7f4; --panel:#ffffff; --panel-2:#f3f3ee; --border:#eae9e3; --border-hover:#cdd0e0;
   --text:#16242f; --muted:#7e8a90; --accent:#16324a; --accent-soft:#e9edf0; --on-accent:#ffffff; --sage:#83bfa7;
   --p1:#c97a16; --p2:#b8924a; --p3:#5f93a6; --p4:#aeb6b6;
   --green:#4f9b76; --red:#d2483f; --amber:#c98a1a;
@@ -11,7 +12,7 @@
   --radius:14px;
 }
 @media (prefers-color-scheme: dark){
-  :root{ --bg:#14151a; --panel:#1d1f25; --panel-2:#262830; --border:#2f313a;
+  :root{ --bg:#14151a; --panel:#1d1f25; --panel-2:#262830; --border:#2f313a; --border-hover:#494d5a;
     --text:#e9eae6; --muted:#969a96; --accent:#8fa6bf; --accent-soft:#262b34; --on-accent:#15161a; --sage:#9cc0a8;
     --p1:#d59446; --p2:#c2a060; --p3:#8fa3b8; --p4:#5d5e66;
     --green:#5fae82; --red:#e15a52; --amber:#d6a13a;
@@ -68,7 +69,7 @@ input,textarea,select{font-family:inherit}
 /* Task list */
 .tasklist{display:flex;flex-direction:column;gap:8px}
 .task{display:flex;align-items:flex-start;gap:12px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:15px 18px;box-shadow:var(--shadow);transition:.12s}
-.task:hover{border-color:#cdd0e0}
+.task:hover{border-color:var(--border-hover)}
 .task.dragging{opacity:.5}
 .check{width:20px;height:20px;border-radius:50%;border:2px solid var(--p4);margin-top:1px;flex-shrink:0;display:grid;place-items:center;background:none;color:#fff;font-size:12px}
 .check.p1{border-color:var(--p1)} .check.p2{border-color:var(--p2)} .check.p3{border-color:var(--p3)}
@@ -88,8 +89,11 @@ input,textarea,select{font-family:inherit}
 .chip.due.due-d0{color:var(--amber);font-weight:700;border-color:var(--amber)}
 .chip.due.due-over,.chip.due.overdue{color:var(--red);font-weight:700;border-color:var(--red)}
 .chip.block{color:var(--p3)}
-.task-actions{display:flex;gap:2px;opacity:0;transition:.12s}
-.task:hover .task-actions{opacity:1}
+.task-actions{display:flex;gap:2px;transition:.12s}
+@media (hover: hover){
+  .task-actions{opacity:0}
+  .task:hover .task-actions,.task:focus-within .task-actions{opacity:1}
+}
 .iconbtn{border:none;background:none;color:var(--muted);padding:5px;border-radius:8px;font-size:14px}
 .iconbtn:hover{background:var(--panel-2);color:var(--text)}
 .empty{text-align:center;color:var(--muted);padding:60px 20px;font-size:14px}
@@ -98,13 +102,16 @@ input,textarea,select{font-family:inherit}
 /* 메모 (참고용 노트) — .task 톤 재사용, 차분·미니멀 */
 .memo-list{display:flex;flex-direction:column;gap:8px}
 .memo-card{display:flex;align-items:flex-start;gap:12px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:15px 18px;box-shadow:var(--shadow);transition:.12s}
-.memo-card:hover{border-color:#cdd0e0}
+.memo-card:hover{border-color:var(--border-hover)}
 .memo-card-body{flex:1;min-width:0;cursor:pointer}
 .memo-title-row{display:flex;align-items:center;gap:8px;min-width:0}
 .memo-title{font-size:15px;font-weight:600;line-height:1.35;min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .memo-preview{font-size:13px;color:var(--muted);margin-top:5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.memo-actions{display:flex;gap:2px;opacity:0;transition:.12s}
-.memo-card:hover .memo-actions{opacity:1}
+.memo-actions{display:flex;gap:2px;transition:.12s}
+@media (hover: hover){
+  .memo-actions{opacity:0}
+  .memo-card:hover .memo-actions,.memo-card:focus-within .memo-actions{opacity:1}
+}
 .memo-editor{display:flex;flex-direction:column;gap:12px;max-width:680px}
 .memo-editor-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .memo-head-left{display:flex;align-items:center;gap:10px;min-width:0}
@@ -384,7 +391,7 @@ input,textarea,select{font-family:inherit}
 .mc-day.today{color:var(--accent);font-weight:700}
 .mc-day.sel{background:var(--accent);color:var(--on-accent)}
 .mc-dot{position:absolute;left:50%;bottom:2px;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--accent)}
-.mc-day.sel .mc-dot{background:#fff}
+.mc-day.sel .mc-dot{background:var(--on-accent)}
 /* 요일·공휴일 색상 (일·공휴일=빨강, 토=파랑) + 공휴일 이름 */
 .cal-range.d-sun{color:var(--sun)} .cal-range.d-sat{color:var(--sat)}
 .wk-dh.d-sun:not(.today) .dom,.wk-dh.d-sun:not(.today) .dow{color:var(--sun)}
@@ -637,6 +644,8 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 /* 토스트 (하단 알림 + 실행 취소) */
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 18px;border-radius:24px;font-size:14px;z-index:99;box-shadow:var(--shadow);display:flex;gap:14px;align-items:center;white-space:nowrap;max-width:calc(100vw - 32px)}
 .toast .toast-undo{border:none;background:none;color:var(--sage);font-weight:700;font-size:13px;padding:0;white-space:nowrap}
+.app.diary-open ~ .toast{background:#16242f;color:#fbf7ef}
+.app.diary-open ~ .toast .toast-undo{color:#9fe0b8}
 
 /* 주간 다이어리. 필기 좌표가 목표 개수에 따라 달라지지 않게 양쪽 지면을 고정 비율로 나눈다. */
 @font-face{font-family:"Pretendard Variable";src:url("vendor/PretendardVariable.woff2") format("woff2");font-display:swap;font-weight:100 900}
@@ -806,7 +815,7 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .ink-sync-option input{width:18px;height:18px;accent-color:var(--focus)}
 #inkRetry[hidden]{display:none}
 .diary .diary-retry{display:none}
-.diary.ink-error .diary-retry{display:block;position:absolute;bottom:80px;left:50%;transform:translateX(-50%);background:white;color:#a53c35;padding:9px;border-radius:6px;z-index:3}
+.diary.ink-error .diary-retry{display:block;position:absolute;bottom:80px;left:50%;transform:translateX(-50%);background:white;color:#a53c35;border:1px solid #d7c7c2;box-shadow:0 4px 12px #1c233019;padding:9px 14px;border-radius:8px;z-index:3}
 .diary-popup{position:absolute;z-index:6;padding:14px 18px;border-radius:16px;font-size:var(--diary-label);max-height:80%;overflow:auto;max-width:calc(100% - 20px)}
 .diary-menu,.date-picker{top:70px;right:20px}
 .diary-menu button{display:flex;align-items:center;gap:12px;min-height:42px;width:100%;text-align:left;padding:0 8px}
