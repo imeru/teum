@@ -639,6 +639,41 @@ function liveInkLinkBox(link, itemsMap){
   return {box:valid?b:{left:40,top:120,right:220,bottom:160},hasStrokes:false,side:link?.side||0};
 }
 
+// 손글씨 인식(OCR) 전송용 크롭 계산(순수). 사용자가 올가미로 선택한 획만 추려 여백·해상도를 계산한다.
+// 스티커·사진·선택하지 않은 다른 필기는 절대 포함하지 않으며, 펜 획이 있으면 형광펜은 제외해 인식 대비를 높인다.
+function prepareInkOcrCrop(strokes){
+  if(!Array.isArray(strokes)||!strokes.length) return null;
+  const nonSticker=strokes.filter(s=>s&&!s.emoji&&Array.isArray(s.points)&&s.points.length);
+  if(!nonSticker.length) return null;
+  const penOnly=nonSticker.filter(s=>!s.marker);
+  const chosen=(penOnly.length?penOnly:nonSticker).slice().sort(diaryInkOrder);
+  const box=diaryInkBounds(chosen);
+  const margin=16;
+  const rawW=Math.max(24,box.right-box.left+margin*2);
+  const rawH=Math.max(20,box.bottom-box.top+margin*2);
+  const scale=Math.round(Math.min(3,Math.max(1.6,Math.min(960/rawW,320/rawH)))*100)/100;
+  return {
+    strokes:chosen,
+    left:box.left-margin,
+    top:box.top-margin,
+    width:Math.max(48,Math.round(rawW*scale)),
+    height:Math.max(40,Math.round(rawH*scale)),
+    scale
+  };
+}
+
+// 외부 OCR이 반환한 여러 줄 텍스트를 일정·할 일 제목 한 줄로 정리한다(순수).
+function normalizeOcrText(raw){
+  if(typeof raw!=='string') return '';
+  return raw
+    .replace(/[\r\n]+/g,' ')
+    .replace(/：/g,':')
+    .replace(/[～〜]/g,'~')
+    .replace(/^\s*[·•▪▫\-*□☑✓]+\s*/,'')
+    .replace(/\s+/g,' ')
+    .trim();
+}
+
 function diaryInkBounds(strokes){
   let left=724,right=0,top=912,bottom=0;
   for(const {points,width} of strokes){

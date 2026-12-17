@@ -4855,6 +4855,122 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── 선택 필기 손글씨 인식(OCR) 및 오프라인 직접 입력 폴백 ─────────────────────────
+{
+  section('선택 필기 손글씨 인식과 프라이버시·오프라인 폴백');
+  const ds = '2026-12-16';
+  const key = 'flowdo.diary.ink.v1:local:day:' + ds;
+  const { window: w, $, $$, getErr } = boot(baseState(), { lastview: 'diary', ipad: true });
+
+  // 1) 순수 크롭 계산 및 OCR 텍스트 정규화
+  const penA = { id: 'ocrPenA', side: 0, at: 1, width: 2.4, marker: false, linear: true, color: '#173864', points: [[120, 520], [210, 524]] };
+  const markA = { id: 'ocrMarkA', side: 0, at: 2, width: 16, marker: true, color: '#f8d439', points: [[115, 522], [220, 522]] };
+  const stickA = { id: 'ocrStick', side: 0, at: 3, emoji: '⭐', x: 150, y: 522, size: 36, angle: 0 };
+  const otherSecret = { id: 'secretMemo', side: 0, at: 4, width: 2.4, marker: false, linear: true, color: '#173864', points: [[120, 780], [340, 785]] };
+  const crop = w.prepareInkOcrCrop([penA, markA, stickA]);
+  ck('인식용 크롭은 스티커와 형광펜을 제외하고 선택한 펜 획만 포함',
+    crop && crop.strokes.length === 1 && crop.strokes[0].id === 'ocrPenA' && crop.width >= 48 && crop.width <= 960);
+  ck('여러 줄·특수기호 OCR 결과를 한 줄 제목으로 정규화',
+    w.normalizeOcrText('• 오후 4시 반\n논문 지도  ') === '오후 4시 반 논문 지도' &&
+    w.normalizeOcrText('14：00～15：30 연구회의') === '14:00~15:30 연구회의');
+
+  // 캔버스 스텁: 실제 그려진 획 좌표를 기록해 선택 밖 필기가 전송되지 않음을 검증
+  let drawnStrokes = [];
+  const mockCtx = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1,
+    fillRect() {}, save() {}, restore() {}, scale() {}, translate() {},
+    beginPath() {},
+    moveTo(x, y) { drawnStrokes.push(['M', x, y]); },
+    lineTo(x, y) { drawnStrokes.push(['L', x, y]); },
+    stroke() {}, fill() {}
+  };
+  delete w.Path2D;
+  w.HTMLCanvasElement.prototype.getContext = () => mockCtx;
+  w.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII=';
+
+  w.localStorage.setItem(key, JSON.stringify([penA, otherSecret]));
+  $('.diary-range').click();
+  $('.date-picker input').value = ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change'));
+  $('[data-mode="day"]').click();
+
+  const layers = $$('.diary-ink');
+  layers.forEach((layer, i) => { layer.getBoundingClientRect = () => new w.DOMRect(i * 724, 0, 724, 912); });
+  const lassoSelect = () => {
+    $('button[data-tool="lasso"]').click();
+    [[105, 510], [230, 510], [230, 540], [105, 540], [105, 510]].forEach(([x, y], i) => {
+      const type = i === 0 ? 'down' : i === 4 ? 'up' : 'move';
+      const e = new w.MouseEvent('pointer' + type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+      Object.defineProperties(e, { pointerId: { value: 5 }, pointerType: { value: 'pen' } });
+      layers[0].dispatchEvent(e);
+    });
+  };
+
+  // 2) 온라인 인식: 선택한 획만 전송 + 제목·시각 자동 제안 + 자동 등록 금지
+  const ocrCalls = [];
+  w.__teumInkOcr = async ({ image }) => {
+    ocrCalls.push(image);
+    return { text: '오후 4시 반\n논문 지도' };
+  };
+  drawnStrokes = [];
+  lassoSelect();
+  $('.diary-lasso-register').click();
+  await sleep(10);
+
+  ck('선택한 필기 획만 PNG로 그려 전송하고 같은 페이지의 선택 밖 필기(y=780)는 전혀 그리지 않음',
+    ocrCalls.length === 1 &&
+    drawnStrokes.some(([, , y]) => y >= 515 && y <= 530) &&
+    !drawnStrokes.some(([, , y]) => y >= 700));
+  ck('인식된 문구와 시각(16:30)이 확인창에 자동 채워지며 승인 전에는 일정이 자동 생성되지 않음',
+    $('#ink-reg-title').value === '오후 4시 반 논문 지도' &&
+    $('#ink-reg-time').value === '16:30' &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.length === 0);
+
+  $('#inkRegSave').click();
+  ck('사용자 확인 후 등록하면 시각 접두어가 정리된 제목(논문 지도)과 16:30 시각으로 저장됨',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.title === '논문 지도' && e.start === 16 * 60 + 30));
+
+  // 3) 인식 중 사용자가 먼저 입력한 경우 덮어쓰지 않고 제안 버튼으로 제공
+  let resolveSlow;
+  w.__teumInkOcr = () => new Promise(r => { resolveSlow = r; });
+  const key2 = 'flowdo.diary.ink.v1:local:day:2026-12-17';
+  w.localStorage.setItem(key2, JSON.stringify([penA]));
+  $('#diaryBarNext').click();
+  $$('.diary-ink').forEach((layer, i) => { layer.getBoundingClientRect = () => new w.DOMRect(i * 724, 0, 724, 912); });
+  $('button[data-tool="lasso"]').click();
+  [[105, 510], [230, 510], [230, 540], [105, 540], [105, 510]].forEach(([x, y], i) => {
+    const type = i === 0 ? 'down' : i === 4 ? 'up' : 'move';
+    const e = new w.MouseEvent('pointer' + type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    Object.defineProperties(e, { pointerId: { value: 6 }, pointerType: { value: 'pen' } });
+    $$('.diary-ink')[0].dispatchEvent(e);
+  });
+  $('.diary-lasso-register').click();
+  $('#ink-reg-title').value = '직접입력제목';
+  $('#ink-reg-title').dispatchEvent(new w.Event('input'));
+  resolveSlow({ text: '오후 2시 실험실 점검' });
+  await sleep(10);
+  ck('사용자가 이미 입력한 제목은 덮어쓰지 않고 적용 버튼으로만 제안',
+    $('#ink-reg-title').value === '직접입력제목' && !!$('.ink-ocr-suggest'));
+  $('.ink-ocr-suggest').click();
+  ck('제안 버튼을 누르면 인식 제목과 시각(14:00)이 반영됨',
+    $('#ink-reg-title').value === '오후 2시 실험실 점검' && $('#ink-reg-time').value === '14:00');
+  $('#inkRegCancel').click();
+
+  // 4) 오프라인에서는 외부 전송 없이 즉시 직접 입력 안내
+  let offlineCalls = 0;
+  w.__teumInkOcr = async () => { offlineCalls++; return { text: '호출되면안됨' }; };
+  Object.defineProperty(w.navigator, 'onLine', { value: false, configurable: true });
+  $('.diary-lasso-register').click();
+  await sleep(10);
+  ck('오프라인에서는 외부 인식 요청을 보내지 않고 직접 입력 안내 표시',
+    offlineCalls === 0 && $('#inkOcrBar')?.textContent.includes('오프라인'));
+  $('#ink-reg-title').value = '오프라인직접등록';
+  $('#inkRegSave').click();
+  ck('오프라인 직접 입력으로도 정상 등록 완료 및 에러 없음',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.title === '오프라인직접등록') && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

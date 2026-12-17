@@ -3899,8 +3899,136 @@
     }
     pop.querySelector('#inkRegSave').onclick=submit;
     titleInp.addEventListener('keydown',e=>{ if(isEnterKey(e)){ e.preventDefault(); submit(); } });
-    if(typeof startInkOcrForPopup==='function') startInkOcrForPopup({pop,strokes,box,titleInp,applyTextHints});
+    startInkOcrForPopup({pop,strokes,box,titleInp,applyTextHints});
     setTimeout(()=>titleInp.focus(),20);
+  }
+
+  // 선택한 필기 획만 흰 배경의 작은 PNG로 크롭해 그린다. 다른 필기·스티커·메모는 절대 포함하지 않는다.
+  function renderInkSelectionPng(strokes){
+    const crop=prepareInkOcrCrop(strokes);
+    if(!crop) return null;
+    try{
+      const canvas=document.createElement('canvas');
+      canvas.width=crop.width; canvas.height=crop.height;
+      const ctx=canvas.getContext('2d');
+      if(!ctx) return null;
+      ctx.fillStyle='#ffffff';
+      ctx.fillRect(0,0,crop.width,crop.height);
+      ctx.save();
+      ctx.scale(crop.scale,crop.scale);
+      ctx.translate(-crop.left,-crop.top);
+      ctx.lineCap='round'; ctx.lineJoin='round';
+      for(const item of crop.strokes){
+        const w=Math.max(1.8,item.width||2.4);
+        ctx.strokeStyle='#111827'; ctx.fillStyle='#111827'; ctx.lineWidth=w;
+        if(typeof Path2D==='function'){
+          const path=new Path2D(diaryInkPath(item));
+          if(diaryFilledInk(item)) ctx.fill(path);
+          else ctx.stroke(path);
+        }else{
+          ctx.beginPath();
+          item.points.forEach(([x,y],i)=>{ if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+          if(item.points.length===1) ctx.lineTo(item.points[0][0]+0.05,item.points[0][1]);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      const png=canvas.toDataURL('image/png');
+      if(typeof png!=='string'||!png.startsWith('data:image/png')) return null;
+      return {png,width:crop.width,height:crop.height,strokeIds:crop.strokes.map(s=>s.id)};
+    }catch(_){ return null; }
+  }
+  if(typeof window!=='undefined') window.__renderInkSelectionPng=renderInkSelectionPng;
+
+  async function requestInkOcr(imagePng,signal){
+    if(typeof window!=='undefined' && typeof window.__teumInkOcr==='function'){
+      const out=await window.__teumInkOcr({image:imagePng,languageHints:['ko','en'],signal});
+      return normalizeOcrText(typeof out==='string'?out:(out?.text||''));
+    }
+    if(!(cloud?.url&&cloud?.key)) throw Error('OCR endpoint unavailable');
+    const session=supa?await sessionOrNull():null;
+    const token=session?.access_token||'';
+    const endpoint=cloud.url.replace(/\/$/,'')+'/functions/v1/ink-ocr';
+    const res=await fetch(endpoint,{
+      method:'POST',
+      headers:Object.assign({'Content-Type':'application/json',apikey:cloud.key},token?{Authorization:'Bearer '+token}:{}),
+      body:JSON.stringify({image:imagePng,languageHints:['ko','en']}),
+      signal
+    });
+    if(!res.ok) throw Error('OCR HTTP '+res.status);
+    const data=await res.json();
+    return normalizeOcrText(data?.text||'');
+  }
+
+  function startInkOcrForPopup({pop,strokes,titleInp,applyTextHints}){
+    const bar=pop.querySelector('#inkOcrBar');
+    if(!bar) return;
+    let userTyped=false, controller=null, runSeq=0;
+    titleInp.addEventListener('input',()=>{ userTyped=true; });
+
+    const setBar=(msg,opts={})=>{
+      bar.hidden=false;
+      bar.replaceChildren();
+      const span=el(`<span>${esc(msg)}</span>`);
+      bar.appendChild(span);
+      const acts=el(`<span style="display:inline-flex;gap:5px;align-items:center;max-width:100%"></span>`);
+      if(opts.suggestion){
+        const sb=el(`<button type="button" class="ink-ocr-suggest" title="인식한 제목 채우기">“${esc(opts.suggestion)}” 적용</button>`);
+        sb.onclick=()=>{
+          titleInp.value=opts.suggestion;
+          applyTextHints(opts.suggestion);
+          setBar('인식된 내용을 적용했습니다. 확인 후 등록하세요.',{retry:true});
+        };
+        acts.appendChild(sb);
+      }
+      if(opts.retry){
+        const rb=el(`<button type="button" id="inkOcrRetry">다시 인식</button>`);
+        rb.onclick=()=>run();
+        acts.appendChild(rb);
+      }
+      if(acts.childNodes.length) bar.appendChild(acts);
+    };
+
+    async function run(){
+      const seq=++runSeq;
+      if(controller){ try{ controller.abort(); }catch(_){} controller=null; }
+      if(navigator.onLine===false || (authUser&&authUser._offline)){
+        setBar('오프라인 상태입니다. 제목을 직접 입력해 주세요.',{retry:true});
+        return;
+      }
+      const rendered=renderInkSelectionPng(strokes);
+      if(!rendered){
+        setBar('선택한 필기를 이미지로 준비하지 못했습니다. 직접 입력해 주세요.');
+        return;
+      }
+      setBar('선택한 손글씨만 인식하고 있습니다…');
+      const ac=new AbortController();
+      controller=ac;
+      const timer=setTimeout(()=>ac.abort(),10000);
+      try{
+        const text=await requestInkOcr(rendered.png,ac.signal);
+        if(seq!==runSeq || !pop.isConnected) return;
+        if(!text){
+          setBar('글자를 읽지 못했습니다. 직접 입력하거나 다시 시도해 주세요.',{retry:true});
+          return;
+        }
+        if(!userTyped && !titleInp.value.trim()){
+          titleInp.value=text;
+          applyTextHints(text);
+          setBar('손글씨 인식 결과를 채웠습니다. 확인 후 등록하세요.',{retry:true});
+        }else{
+          setBar('인식 완료:',{suggestion:text,retry:true});
+        }
+      }catch(_){
+        if(seq!==runSeq || !pop.isConnected) return;
+        setBar(navigator.onLine===false?'오프라인 상태입니다. 제목을 직접 입력해 주세요.':'손글씨 인식을 사용할 수 없어 직접 입력으로 진행합니다.',{retry:true});
+      }finally{
+        clearTimeout(timer);
+      }
+    }
+    const origRemove=pop.remove.bind(pop);
+    pop.remove=()=>{ if(controller){ try{ controller.abort(); }catch(_){} controller=null; } origRemove(); };
+    run();
   }
 
 
