@@ -179,18 +179,16 @@
   // ---------- Views ----------
   const VIEWS = {
     today:{title:'오늘 할 일', sub:'오늘 마감·예정된 행동', filter:t=>!isDone(t)&&(t.due===todayStr()||isOverdue(t.due)||(t.block&&t.block.date===todayStr()))},
-    inbox:{title:'Inbox', sub:'수집함 — 분류가 필요한 항목', filter:t=>!isDone(t)&&t.status==='inbox'},
-    next:{title:'다음 할일', sub:'바로 실행할 수 있는 일', filter:t=>!isDone(t)&&t.status==='next'},
-    waiting:{title:'대기 중', sub:'다른 사람·조건을 기다리는 일', filter:t=>!isDone(t)&&t.status==='waiting'},
-    someday:{title:'언젠가 / 보류', sub:'지금은 아니지만 잊지 않을 일', filter:t=>!isDone(t)&&t.status==='someday'},
     done:{title:'완료', sub:'최근 완료한 일', filter:t=>isDone(t)},
   };
 
   function countFor(fn){ return state.tasks.filter(fn).length; }
 
-  // 다음 실행 시 복원할 화면(필터 뷰·설정 제외)
-  const RESTORABLE_VIEWS = new Set(['today','suggest','plan','diary','pomodoro','gtdboard','memo','inbox','next','waiting','someday','done','review','weekreview']);
+  // 다음 실행 시 복원할 화면(필터 뷰·설정 제외). 구버전 개별 GTD 뷰 기록은 GTD 보드로 폴백한다.
+  const LEGACY_GTD_VIEWS = new Set(['inbox','next','waiting','someday']);
+  const RESTORABLE_VIEWS = new Set(['today','suggest','plan','diary','pomodoro','gtdboard','memo','done','review','weekreview']);
   function setView(v, filter=null){
+    if(!filter && LEGACY_GTD_VIEWS.has(v)) v='gtdboard';
     if(v==='suggest' && currentView!=='suggest') suggestTouched=false;
     currentView=v; currentFilter=filter;
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v && !filter));
@@ -576,10 +574,13 @@
       <input class="memo-edit-title" id="memoTitle" placeholder="제목 (생략하면 본문 첫 줄)" />
       <div class="memo-colors" id="memoColors"></div>
       <div id="memoBodyHost"></div>
-      <div class="memo-dates" id="memoDates">
-        <label class="memo-date"><span>생성일시</span><input type="datetime-local" id="memoCreated" /></label>
-        <label class="memo-date"><span>최근 편집일시</span><input type="datetime-local" id="memoUpdated" /></label>
-      </div>
+      <details class="memo-dates-wrap">
+        <summary>작성·수정 시각</summary>
+        <div class="memo-dates" id="memoDates">
+          <label class="memo-date"><span>생성일시</span><input type="datetime-local" id="memoCreated" /></label>
+          <label class="memo-date"><span>최근 편집일시</span><input type="datetime-local" id="memoUpdated" /></label>
+        </div>
+      </details>
     </div>`);
     const ti=wrap.querySelector('#memoTitle'); ti.value=m.title||'';
     const cIn=wrap.querySelector('#memoCreated'), uIn=wrap.querySelector('#memoUpdated');
@@ -1197,7 +1198,11 @@
           ${Object.entries(diaryModes).map(([mode,label])=>`<button data-mode="${mode}"${diaryMode===mode?' aria-current="page"':''}>${label}</button>`).join('')}
         </div>
         <div class="diary-actions">
+          <button class="diary-pomo-mini" id="diaryPomoMini" ${pomo.running?'':'hidden'} aria-label="뽀모도로로 이동">${svgIco('pomo')}<span>${pomo.running?fmtClock(pomo.remaining):''}</span></button>
+          <button class="diary-ink-badge" id="diaryInkBadge" title="필기 동기화 설정" aria-label="필기 동기화 상태"><span></span></button>
+          <button id="diaryBarPrev" class="diary-bar-nav" aria-label="이전 ${period.unit}로 이동" title="이전 ${period.unit}">${svgIco('back')}</button>
           <button id="diaryToday">오늘</button>
+          <button id="diaryBarNext" class="diary-bar-nav" aria-label="다음 ${period.unit}로 이동" title="다음 ${period.unit}">${svgIco('back')}</button>
           <button class="diary-expand" aria-label="넓게 보기">${svgIco('expand')}</button>
           <button id="diaryMore" aria-label="다이어리 메뉴">${svgIco('more')}</button>
         </div>
@@ -1226,6 +1231,7 @@
       <div class="diary-dock"><div class="diary-tools" role="toolbar" aria-label="필기 도구">
         ${Object.entries(diaryTools).map(([k,label])=>`<button data-tool="${k}" title="${label}" aria-label="${label}">${k==='color'?'<i></i>':svgIco(k)}</button>`).join('')}
         <span class="diary-lasso-info" role="status"></span>
+        <button class="diary-lasso-transform" hidden>크기·회전</button>
         <button class="diary-lasso-copy">복사</button>
         <button class="diary-lasso-paste" aria-pressed="false" hidden>붙여넣기</button>
         <button class="diary-lasso-delete">삭제</button>
@@ -1239,6 +1245,13 @@
     content.replaceChildren(book);
     const q=s=>book.querySelector(s);
     q('.diary-brand').onclick=openSidebar;
+    q('#diaryPomoMini').onclick=()=>setView('pomodoro');
+    q('#diaryInkBadge').onclick=()=>{
+      if(inkJob?.error){ requestInkSync(); toast('필기 동기화를 다시 시도합니다.'); return; }
+      setView('settings'); $('#inkSync')?.scrollIntoView?.({block:'center'}); $('#inkSync')?.focus();
+    };
+    q('#diaryBarPrev').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,-1));
+    q('#diaryBarNext').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,1));
     q('#diaryToday').onclick=()=>goDiary(todayStr());
     q('#diaryPrev').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,-1));
     q('#diaryNext').onclick=()=>goDiary(diaryShift(diaryMode,diaryDate,1));
@@ -1515,7 +1528,8 @@
     const host=book.querySelector('.diary-days'), rows=diaryItems(ds), holiday=holidayName(ds);
     const {start,end,blocks}=diaryTimeline(ds,rows);
     const entries=rows.filter(r=>r.event || r.task.block?.date===ds);
-    const agenda=el(`<button class="diary-agenda" aria-label="전체 일정 ${entries.length}건">일정 ${entries.length}</button>`);
+    const outOfRange=entries.filter(r=>r.event?.allDay || (r.event&&!r.event.allDay&&(r.event.start<start||r.event.start+(r.event.duration||60)>end)) || (r.task?.block&&(r.task.block.start<start||r.task.block.start+(r.task.block.duration||60)>end))).length;
+    const agenda=el(`<button class="diary-agenda ${outOfRange?'has-extra':''}" aria-label="전체 일정 ${entries.length}건">일정 ${entries.length}${outOfRange?` (+${outOfRange})`:''}</button>`);
     book.querySelector('.diary-head').appendChild(agenda);
     if(holiday) book.querySelector('.diary-range span').append('  '+holiday);
     agenda.onclick=()=>{
@@ -1558,10 +1572,16 @@
     return check;
   }
   function diaryTaskRow(t){
-    const row=el(`<div class="diary-goal${isDone(t)?' finished':''}">
+    const done=isDone(t);
+    const row=el(`<div class="diary-goal${done?' finished':''}">
       <button class="diary-goal-title" title="${esc(t.title)}">${esc(t.title)}</button></div>`);
     row.prepend(diaryCheck(t));
     row.querySelector('.diary-goal-title').onclick=()=>openTask(t.id);
+    if(!done){
+      const pb=el(`<button class="diary-pomo-btn" title="뽀모도로 시작" aria-label="${esc(t.title)} 뽀모도로 시작">${cic('pomo')}</button>`);
+      pb.onclick=e=>{ e.stopPropagation(); startPomoForTask(t.id); };
+      row.appendChild(pb);
+    }
     return row;
   }
   function diaryGoal(field,period,taskId){
@@ -1908,6 +1928,15 @@
     const box=$('#inkSyncStatus'), toggle=$('#inkSync'), retry=$('#inkRetry');
     if(toggle) toggle.checked=enabled;
     if(retry) retry.hidden=!enabled;
+    const badge=$('#diaryInkBadge');
+    if(badge){
+      const offline=!supa||authUser?._offline||navigator.onLine===false;
+      const cls=!enabled?'':offline?'':job?.error?'err':(job?.running||job?.timer)?'busy':'on';
+      const label=!enabled?'필기 로컬':offline?'오프라인':job?.error?'동기화 오류':(job?.running||job?.timer)?'동기화 중':'동기화됨';
+      badge.className='diary-ink-badge'+(cls?' '+cls:'');
+      const sp=badge.querySelector('span'); if(sp) sp.textContent=label;
+      badge.title='필기 동기화: '+label;
+    }
     if(!box) return;
     box.textContent=!enabled?'이 브라우저에만 저장합니다.':
       authUser._offline||!supa||!navigator.onLine?'오프라인입니다. 연결되면 다시 시도합니다.':
@@ -2802,19 +2831,57 @@
       commit(batch);
       showLasso(batch.map(s=>s.id),side);
     }
-    function clearLasso(){
+    function clearLasso(keepEdit=false){
       pasting=false;
       if(!lasso) return;
       q('[data-panel=color]')?.remove();
+      if(!keepEdit) q('.diary-lasso-edit')?.remove();
       lasso.frame.remove();
       for(const id of lasso.ids) nodes.get(id)?.classList.remove('chosen');
       lasso=null;
       book.classList.remove('has-lasso');
       q('.diary-lasso-info').textContent='';
+      const tfBtn=q('.diary-lasso-transform'); if(tfBtn) tfBtn.hidden=true;
       renderTools();
     }
-    q('.diary-lasso-done').onclick=clearLasso;
-    function showLasso(ids,side){
+    q('.diary-lasso-done').onclick=()=>clearLasso();
+    function transformLassoBy(scaleFactor, turnDeg){
+      if(!current()||!lasso||diaryGesture) return;
+      const {ids,side,box}=lasso;
+      const rect=layers[side].getBoundingClientRect();
+      if(!rect.width||!rect.height) return;
+      const cx=rect.left+(box.left+box.right)/2*rect.width/724;
+      const cy=rect.top+(box.top+box.bottom)/2*rect.height/912;
+      const start=diaryFingerPair([cx-50,cy],[cx+50,cy]);
+      const rad=turnDeg*Math.PI/180, d=50*scaleFactor;
+      const pair=diaryFingerPair([cx-d*Math.cos(rad),cy-d*Math.sin(rad)],[cx+d*Math.cos(rad),cy+d*Math.sin(rad)]);
+      const strokes=ids.map(id=>page.items.get(id));
+      const tf=pinchDiaryLasso(strokes,rect,start,pair);
+      const batch=[];
+      for(const before of strokes){
+        const after=diaryTransformedStroke(before,tf);
+        if(before.width!==after.width || before.points.some((p,i)=>p[0]!==after.points[i][0]||p[1]!==after.points[i][1]))
+          batch.push({id:before.id,before,after});
+      }
+      if(!batch.length) return;
+      clearLasso(true);
+      commit(batch);
+      showLasso(ids,side,'mouse');
+    }
+    q('.diary-lasso-transform').onclick=()=>{
+      if(!current()||!lasso||diaryGesture) return;
+      const existing=q('.diary-lasso-edit');
+      if(existing){ existing.remove(); return; }
+      const pop=diaryPopup(`<button data-lscale="0.85" aria-label="축소" title="작게">−</button>
+        <button data-lscale="1.18" aria-label="확대" title="크게">＋</button>
+        <button data-lturn="-15" aria-label="반시계 방향 15도 회전" title="왼쪽으로 15°">↺</button>
+        <button data-lturn="15" aria-label="시계 방향 15도 회전" title="오른쪽으로 15°">↻</button>
+        <button class="diary-tool-done">닫기</button>`,'diary-lasso-edit');
+      pop.querySelectorAll('[data-lscale]').forEach(b=>b.onclick=()=>transformLassoBy(+b.dataset.lscale,0));
+      pop.querySelectorAll('[data-lturn]').forEach(b=>b.onclick=()=>transformLassoBy(1,+b.dataset.lturn));
+      pop.querySelector('.diary-tool-done').onclick=()=>pop.remove();
+    };
+    function showLasso(ids,side,kind=''){
       const box=diaryInkBounds(ids.map(id=>page.items.get(id)));
       const frame=document.createElementNS(svgNS,'rect');
       frame.classList.add('diary-lasso');
@@ -2826,6 +2893,8 @@
       lasso={ids,side,box,frame};
       book.classList.add('has-lasso');
       q('.diary-lasso-info').textContent=ids.length+'획 선택';
+      const tfBtn=q('.diary-lasso-transform');
+      if(tfBtn) tfBtn.hidden = kind==='touch' || (kind!=='mouse' && navigator.maxTouchPoints>0);
       renderTools();
     }
     function startLasso(g){
@@ -2885,7 +2954,7 @@
         clearLasso();
         if(g.loop.length<3) return;
         const ids=diaryLassoIds(page.items.values(),g.side,g.loop);
-        if(ids.length) showLasso(ids,g.side);
+        if(ids.length) showLasso(ids,g.side,g.kind);
         else toast('선택된 필기가 없습니다. 획 전체를 둘러싸세요.');
         return;
       }
@@ -3376,6 +3445,7 @@
       layer.onclick=e=>e.stopPropagation();
     });
     renderTools();
+    inkStatus();
     if(page.ready){ receivePending(); refresh(); return; }
     function loaded(items){
       if(!current()) return;
@@ -3497,6 +3567,7 @@
       <button class="btn sm" id="cal-today">오늘</button>
       <button class="iconbtn cal-arrow" id="cal-next" title="다음">›</button>
       <span class="cal-range ${planView==='day'?dayColorClass(planDate):''}">${esc(calRangeLabel())}${planView==='day'&&holidayName(planDate)?` · ${esc(holidayName(planDate))}`:''}</span>
+      <button class="btn sm" id="cal-diary" title="다이어리로 보기">${cic('diary')} 다이어리</button>
       <div class="seg" role="tablist">
         <button data-v="day" class="${planView==='day'?'on':''}">일간</button>
         <button data-v="week" class="${planView==='week'?'on':''}">주간</button>
@@ -3506,6 +3577,7 @@
     bar.querySelector('#cal-prev').onclick=()=>planNav(-1);
     bar.querySelector('#cal-next').onclick=()=>planNav(1);
     bar.querySelector('#cal-today').onclick=()=>{ planDate=todayStr(); miniMonth=planDate.slice(0,8)+'01'; renderPlan(); };
+    bar.querySelector('#cal-diary').onclick=()=>goDiary(planDate, planView);
     bar.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>setPlanView(b.dataset.v));
     top.appendChild(bar);
   }
@@ -4177,6 +4249,8 @@
   function paintPomo(){
     const mini=$('#pomoMini'), miniT=$('#pomoMiniTime');
     if(mini){ mini.style.display=pomo.running?'inline-flex':'none'; if(miniT) miniT.textContent=fmtClock(pomo.remaining); }
+    const dMini=$('#diaryPomoMini');
+    if(dMini){ dMini.hidden=!pomo.running; const sp=dMini.querySelector('span'); if(sp) sp.textContent=fmtClock(pomo.remaining); }
     const total=pomoSessionLen();
     const doneBtn=$('#pomoDone'); if(doneBtn) doneBtn.disabled = pomo.remaining>=total; // 아직 1초도 안 지났으면 기록할 것이 없다
     const focusActive = currentView==='pomodoro' && pomo.running && !pomo.focusDismissed;
@@ -5036,10 +5110,10 @@
     const steps=[
       {n:'1', t:'담기 (Capture)', d:'떠오르는 모든 걸 Inbox로. 머릿속을 비우는 게 먼저예요.', view:'gtdboard', btn:'GTD 보드 열기'},
       {n:'2', t:'분류 (Clarify)', d:'GTD 보드에서 Inbox를 다음 할일·대기중(위임)·언젠가로 끌어 정리. 2분이면 되는 일은 바로 처리.', view:'gtdboard', btn:'GTD 보드 열기'},
-      {n:'3', t:'오늘 고르기 (Today)', d:'다음 할일 중 오늘 할 것에 ‘오늘’을 지정하세요(사이드바 ‘오늘 할 일’이나 주간 스트립의 오늘 칸으로 드래그). 그러면 타임박스 왼쪽 ‘오늘 할 일’에 모여요. ‘오늘’은 GTD 상태가 아니라 마감일 표시예요.', view:'today', btn:'오늘 할 일 열기'},
-      {n:'4', t:'소요시간 (Estimate)', d:'할 일에 예상 소요(분)를 적어요. 타임블록 길이와 “지금 이 틈” 추천의 연료가 됩니다.', view:null},
-      {n:'5', t:'배치 (Timebox)', d:'‘오늘 할 일’을 시간표로 드래그해 언제 할지 정하세요. 가장 중요한 3개는 TOP 3 슬롯에 올리고요. — 시간이 작업보다 먼저.', view:'plan', btn:'타임박스 열기'},
-      {n:'6', t:'집중 (Focus)', d:'빈 시간이 생기면 “지금 이 틈”에서 딱 맞는 일을 골라 집중. 끝낸 일은 캘린더에서 바로 체크해 지워요.', view:'suggest', btn:'지금 이 틈 열기'},
+      {n:'3', t:'오늘 고르기 (Today)', d:'GTD 보드 카드의 ‘오늘’ 버튼을 누르거나 사이드바 ‘오늘 할 일’로 끌어 지정하세요. 그러면 타임박스 왼쪽 ‘오늘 할 일’에 모여요. ‘오늘’은 GTD 상태가 아니라 마감일 표시예요.', view:'today', btn:'오늘 할 일 열기'},
+      {n:'4', t:'소요시간 (Estimate)', d:'빠른 추가에서 ‘15분’·‘30m’처럼 쓰거나 모달의 소요 칩을 눌러 입력해요. 타임블록 길이와 “지금 이 틈” 추천의 연료가 됩니다.', view:null},
+      {n:'5', t:'배치 (Timebox)', d:'할 일을 시간표로 끌어다 놓거나, 모바일에서는 빈 시간대와 TOP 3 슬롯을 탭해 바로 배치하세요. — 시간이 작업보다 먼저.', view:'plan', btn:'타임박스 열기'},
+      {n:'6', t:'집중 (Focus)', d:'“지금 이 틈”은 다음 일정까지 남은 빈 시간을 자동 감지해 추천합니다. 뽀모도로 시작 시 집중 화면으로 방해 요소를 숨겨요.', view:'suggest', btn:'지금 이 틈 열기'},
       {n:'7', t:'완료 (Complete)', d:'체크해서 진전을 확인. 큰 일은 체크리스트로 나눠 ☑ 진행을 봅니다.', view:null},
       {n:'8', t:'돌아보기 (Reflect)', d:'하루는 일일 리뷰로, 한 주는 주간 리뷰로 닫고 다음을 준비하세요.', view:'weekreview', btn:'주간 리뷰 열기'},
     ];
@@ -5053,18 +5127,20 @@
       <div class="guide-card"><h3>다이어리</h3>
         <p class="note">월간과 주간에서 날짜를 누르면 일간 시간표가 열립니다. 요일 옆 ＋나 빈 시간대를 눌러 일정과 할 일을 추가하세요.</p>
         <p class="note">월간과 주간 목표에는 기존 할 일을 연결하거나 새로 입력할 수 있습니다. 일간 목표는 타임박스의 TOP 3와 같습니다. 목표에서 빼도 할 일은 남습니다.</p>
-        <p class="note">펜으로 양쪽 페이지에 쓰고 두 손가락으로 확대하거나 이동할 수 있습니다. 선택 도구로 목표를 체크하고 스티커를 옮기세요. 필기와 스티커를 동기화하려면 각 기기의 설정에서 켜세요.</p>
+        <p class="note">펜으로 양쪽 페이지에 쓰고 두 손가락으로 확대하거나 이동할 수 있습니다. 올가미로 선택한 글씨는 이동·색 변경·복사·붙여넣기·삭제와 두 손가락 확대·회전을 지원하며, 상단 ‹ › 버튼으로 필기 중에도 날짜를 넘길 수 있습니다.</p>
       </div>
       <div class="guide-card">
-        <h3>${svgIco('next')} 빠른 추가 문법</h3>
+        <h3>${svgIco('next')} 빠른 추가 문법 · 단축키</h3>
         <p class="note">입력창에서 한 줄로:</p>
         <table class="g-syntax">
+          <tr><td><code>15분</code> / <code>30m</code> / <code>1시간</code></td><td>예상 소요시간</td></tr>
           <tr><td><code>!1</code>~<code>!4</code></td><td>우선순위</td></tr>
           <tr><td><code>@태그</code></td><td>태그(컨텍스트) 예) @연구 @집</td></tr>
-          <tr><td><code>#이름</code></td><td>프로젝트(맨 뒤, 기존 프로젝트와 일치 시)</td></tr>
-          <tr><td><code>오늘</code>/<code>내일</code></td><td>마감일</td></tr>
+          <tr><td><code>#이름</code></td><td>프로젝트(기존 프로젝트와 일치 시)</td></tr>
+          <tr><td><code>오늘</code>·<code>내일</code>·<code>모레</code>·<code>금요일</code>·<code>7/10</code></td><td>마감일</td></tr>
         </table>
-        <p class="note">예) <code>학회 초록 작성 !2 @연구 #논문 투고 오늘</code></p>
+        <p class="note">예) <code>학회 초록 작성 30분 !2 @연구 #논문 투고 내일</code></p>
+        <p class="note">단축키: <code>N</code> 새 할 일 · <code>/</code> 또는 <code>Ctrl/⌘+K</code> 통합 검색 · <code>Space</code> 뽀모도로 시작/일시정지 · <code>Esc</code> 닫기</p>
       </div>
       <div class="guide-card">
         <h3>${svgIco('done')} 잘 쓰는 5가지 습관</h3>
@@ -5225,16 +5301,20 @@
   // ---------- Settings / Cloud sync ----------
   function renderSettings(){
     $('#viewTitle').textContent='설정';
-    $('#viewSub').textContent='클라우드 동기화 · 데이터';
+    $('#viewSub').textContent='계정 · 집중 · 일정 · 데이터';
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.view==='settings'));
     content.innerHTML='';
     const box=el(`<div style="max-width:640px;display:flex;flex-direction:column;gap:18px"></div>`);
+    box.appendChild(el(`<div class="set-sec-title">계정 · 동기화</div>`));
     box.appendChild(settingsAccountCard());
-    box.appendChild(settingsInstallCard());
+    if(!isStandalone()) box.appendChild(settingsInstallCard());
+    box.appendChild(el(`<div class="set-sec-title">집중 · 추천 · 알림</div>`));
     box.appendChild(settingsNotifyCard());
     box.appendChild(settingsFocusCard());
     box.appendChild(settingsRulesCard());
+    box.appendChild(el(`<div class="set-sec-title">일정 · 휴무일</div>`));
     box.appendChild(settingsHolidayCard());
+    box.appendChild(el(`<div class="set-sec-title">데이터 · 백업 · 앱 정보</div>`));
     box.appendChild(settingsDataCard());
     box.appendChild(settingsBackupCard());
     const version=$('meta[name="application-version"]')?.content;
@@ -5333,10 +5413,10 @@
     if(card.querySelector('#cf-google')) card.querySelector('#cf-google').onclick=googleLogin;
     if(card.querySelector('#cf-logout')) card.querySelector('#cf-logout').onclick=googleLogout;
     if(authUser && !authUser._offline && supa && syncKey()){
-      const check=el(`<div class="row" style="align-items:center">
+      const check=el(`<details class="set-adv"><summary>연결 진단</summary><div class="set-adv-body"><div class="row" style="align-items:center">
         <button class="btn sm" id="cf-check">동기화 확인</button>
         <span class="note" role="status" style="flex:1">임시 메모로 저장과 불러오기를 확인한 뒤 삭제합니다.</span>
-      </div>`);
+      </div></div></details>`);
       const button=check.querySelector('button'), status=check.querySelector('[role=status]');
       button.onclick=async()=>{
         button.disabled=true;
@@ -5564,10 +5644,7 @@
       <div class="row">
         <button class="btn" id="exp">JSON 내보내기</button>
         <button class="btn" id="imp">JSON 가져오기</button>
-        <button class="btn" id="dedup">중복 정리</button>
-        <button class="btn" id="rst" style="color:var(--p1)">초기화</button>
       </div>
-      <div class="note">‘중복 정리’: 제목·내용이 완전히 같은 할 일·메모·프로젝트·일정을 하나만 남기고 정리합니다(동기화로 생긴 중복 제거).</div>
       <input type="file" id="impFile" accept="application/json" style="display:none">
       <strong>다이어리 필기와 스티커</strong>
       <label class="ink-sync-option"><input type="checkbox" id="inkSync" ${authUser?'':'disabled'}> 이 기기에서 필기와 스티커 자동 동기화</label>
@@ -5579,6 +5656,16 @@
         <button class="btn" id="impInk">필기 가져오기</button>
         <input type="file" id="inkFile" accept=".json,application/json" hidden>
       </div>
+      <details class="set-adv">
+        <summary>문제 해결 · 초기화</summary>
+        <div class="set-adv-body">
+          <div class="row">
+            <button class="btn" id="dedup">중복 정리</button>
+            <button class="btn" id="rst" style="color:var(--p1)">초기화</button>
+          </div>
+          <div class="note">‘중복 정리’: 제목·내용이 완전히 같은 할 일·메모·프로젝트·일정을 하나만 남기고 정리합니다(동기화로 생긴 중복 제거).</div>
+        </div>
+      </details>
     </div>`);
     card.querySelector('#exp').onclick=exportJson;
     card.querySelector('#imp').onclick=()=>card.querySelector('#impFile').click();
@@ -5978,10 +6065,6 @@
   // ---------- Events ----------
   const navDropActions={
     today:t=>moveTaskToday(t), // 오늘로 끌면 GTD '다음 할일'로 자동 승격, 보드에서 기존 마감일·열 복원 가능
-    inbox:t=>{ t.status='inbox'; t.completedAt=null; },
-    next:t=>{ t.status='next'; t.completedAt=null; },
-    waiting:t=>{ t.status='waiting'; t.completedAt=null; },
-    someday:t=>{ t.status='someday'; t.completedAt=null; },
     done:t=>{ if(t.status!=='done'){ t._prev=t.status; t.status='done'; t.completedAt=Date.now(); } },
   };
   document.querySelectorAll('.nav[data-view]').forEach(b=>{
@@ -6045,6 +6128,27 @@
     if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!hasModal&&!gated){
       e.preventDefault(); setView('search'); requestAnimationFrame(()=>$('#searchInput')?.focus()); return;
     }
+    if(currentView==='diary'&&!typing&&!hasModal&&!gated){
+      const k=e.key.toLowerCase();
+      if((e.metaKey||e.ctrlKey)&&k==='z'){
+        e.preventDefault();
+        const btn=$('.diary [data-tool="'+(e.shiftKey?'redo':'undo')+'"]');
+        if(btn&&!btn.disabled) btn.click();
+        return;
+      }
+      if((e.metaKey||e.ctrlKey)&&k==='c'&&$('.diary.has-lasso')){
+        e.preventDefault(); $('.diary-lasso-copy')?.click(); return;
+      }
+      if((e.metaKey||e.ctrlKey)&&k==='v'){
+        const pBtn=$('.diary-lasso-paste');
+        if(pBtn&&!pBtn.disabled){ e.preventDefault(); pBtn.click(); return; }
+      }
+      if((e.key==='Delete'||e.key==='Backspace')&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+        if($('.diary.has-lasso')){ e.preventDefault(); $('.diary-lasso-delete')?.click(); return; }
+        const rm=$('.diary-sticker-edit [data-remove]');
+        if(rm){ e.preventDefault(); rm.click(); return; }
+      }
+    }
     if(e.metaKey||e.ctrlKey||e.altKey||typing||hasModal||gated) return;
     if(e.code==='Space' && currentView==='pomodoro'){ e.preventDefault(); togglePomo(); return; }
     if(e.key==='/' && !(currentView==='diary'&&isWriting())){
@@ -6081,7 +6185,7 @@
     setView('settings');
     requestAnimationFrame(()=>$('#appVersion')?.scrollIntoView?.({block:'center'}));
   }
-  else setView(RESTORABLE_VIEWS.has(lastView) ? lastView : 'today');
+  else setView(RESTORABLE_VIEWS.has(lastView) ? lastView : (LEGACY_GTD_VIEWS.has(lastView) ? 'gtdboard' : 'today'));
   updateAuthGate();
   startReminderLoop();
   if(!localPristine) archiveSweep(); // 데이터 다이어트: 부팅 시 1회(첫 동기화 전 데모/빈 상태는 제외)

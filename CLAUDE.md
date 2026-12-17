@@ -27,7 +27,7 @@
 ## 하드 룰 (어기면 앱이나 데이터가 깨진다)
 1. **무빌드·무프레임워크 유지.** npm 의존성은 테스트용(jsdom)뿐이다. 번들러·트랜스파일러·프레임워크를 도입하지 않는다.
 2. **ES 모듈 금지.** `import`/`export`를 쓰는 순간 eval 기반 테스트 하네스와 file:// 실행이 깨진다. 모든 스크립트는 전역 공유 클래식 스크립트다.
-3. **스크립트 로드 순서 고정**: `supabase.js → constants.js → helpers.js → logic.js → vendor/quill.js → app.js` (index.html 하단). 새 전역은 이 순서 안에서만 참조 가능하다.
+3. **스크립트 로드 순서 고정**: `supabase.js → constants.js → helpers.js → vendor/perfect-freehand.js → logic.js → vendor/quill.js → app.js` (index.html 하단). 새 전역은 이 순서 안에서만 참조 가능하다.
 4. **`flowdo.*` 키와 Supabase 테이블명 `flowdo`를 바꾸지 않는다.** 바꾸면 기존 사용자 데이터가 유실된다.
 5. **Supabase `updated_at` 컬럼은 timestamptz다. ISO 문자열로 보낸다.** 밀리초 숫자를 보내면 upsert가 조용히 전부 실패한다(과거 동기화 전체 마비의 원인).
 6. **CSP가 `script-src 'self'`다(index.html meta).** 외부 CDN 스크립트·스타일을 추가하지 않는다. 라이브러리가 필요하면 `vendor/`에 파일로 넣고 CSP·SW 캐시 목록을 갱신한다.
@@ -46,8 +46,8 @@
 ## 파일 구성
 - `index.html` UI 마크업, CSP meta, SVG 아이콘 스프라이트(`i-*` symbol), 로그인 게이트, 모달(할 일/프로젝트/일정/동의).
 - `styles.css` 전체 스타일(라이트/다크는 `prefers-color-scheme`). 디자인 토큰은 `:root` CSS 변수.
-- `app.js` (~2800줄) 앱 로직 단일 IIFE: 상태·마이그레이션·렌더·드래그·동기화·알림·보관함.
-- `logic.js` 순수 도메인 로직: 추천 점수(suggestScore/energyFit/profileMode 등), 병합(mergeStates), 반복(nextRepeatDate), 보관 분리(splitArchive), 겹침 레인(assignLanes), 타임박스 수학(tb*).
+- `app.js` (~6200줄) 앱 로직 단일 IIFE: 상태·마이그레이션·렌더·드래그·동기화·알림·보관함·다이어리/필기.
+- `logic.js` 순수 도메인 로직: 추천 점수(suggestScore/energyFit/profileMode), 빈 틈 감지(detectCurrentGap), 빠른 추가 파서(parseQuickAdd), 병합(mergeStates/stateSignature), 반복(nextRepeatDate), 보관 분리(splitArchive), 겹침 레인(assignLanes), 타임박스 수학(tb*), 다이어리 필기·올가미 변환·PDF(diary*/pinchDiary*).
 - `helpers.js` 범용 헬퍼: `$, el, esc, pad, todayStr, parseDS, addDaysDS, addMonthsDS, fmtDue, isDone, hhmmToMin` 등.
 - `constants.js` `PROJECT_COLORS, DOW, KR_HOLIDAYS(연도별)·KR_HOLIDAYS_FIXED·KR_HOLIDAY_NAMES, CAL_END/SNAP_MIN/PX_PER_MIN, MEMO_COLORS`.
 - `supabase.js` supabase-js UMD 번들(CDN 대신 로컬). `vendor/` Quill 에디터 번들.
@@ -97,7 +97,8 @@
 ## 클라우드 동기화 (수정 시 신중, 테스트 필수)
 - 로그인 필수(Google OAuth). 단 **오프라인 그레이스**: 이 기기에서 로그인했던 사용자는 **세션 확인에 실패하는 모든 경우** 통과한다(오프라인, 인터넷 없는 와이파이, 토큰 갱신 실패, 서버 장애). `getSession()`은 `sessionOrNull()`이 3초 타임아웃과 거부 처리로 감싸므로 게이트가 스피너에 갇히지 않는다. 기록은 `flowdo.lastAuth`, 배지는 '오프라인'. 복구는 `recoverSession()`이 맡아 online 이벤트와 45초 폴링 양쪽에서 재시도한다(인터넷 없는 와이파이는 online 이벤트가 안 뜬다). 그레이스 중에는 자동 동기화(scheduleSync/maybePull/스냅샷)를 건너뛰고, 설정 계정 카드에 '다시 로그인'을 제공한다. `navigator.onLine`을 그레이스 조건으로 되돌리지 말 것(게이트는 보안 경계가 아니다).
 - 병합은 `mergeStates`(logic.js): tasks/memos/folders/projects/events는 **id별 updatedAt 최신 우선 + tombstone**, sessions/holidays는 합집합, settings/top3/weekNotes는 키별 병합(충돌 시 상태 updatedAt 최신 쪽). 같은 항목 충돌은 필드 병합이 아니라 최신 객체 전체 승리다. **예외**: `settings.focusOrder`(집중 프로파일)는 유효 순열이 `null`·무효값에 덮이지 않는다(미설정 기기가 설정 기기를 초기화하는 것 방지 — durability 가드).
-- pull은 내용 시그니처(sigOf)로 게이트, 로컬 기여가 있으면 병합본을 다시 push(수렴). 트리거: 실시간 구독(내 행 변경), 포커스/가시성/온라인 복귀, 45초 폴링. 편집·모달 중(`syncBusy`)에는 보류.
+- pull은 내용 시그니처(stateSignature)로 게이트, 로컬 기여가 있으면 병합본을 다시 push(수렴). 트리거: 실시간 구독(내 행 변경), 포커스/가시성/온라인 복귀, 45초 폴링. 편집·모달 중(`syncBusy`)에는 보류.
+- 다이어리 필기·스티커는 로컬 IndexedDB(`flowdo.diary.v1`)에 저장하고 기기별 옵트인으로 `u_<uid>:ink:<지면키>` / `u_<uid>:ink:photo:<지면키>` 행에 동기화한다. `weeklyGoals`, `monthlyGoals`, `diaryNotes`는 메인 상태(`u_<uid>`)에 포함된다.
 - 서버: 테이블 `flowdo`(id text PK, data jsonb, updated_at timestamptz). RLS "own rows" 정책 적용됨(본 행 `u_<uid>` + 접미사 행 허용, README SQL). 보관함 `u_<uid>:arc`, 주간 스냅샷 `u_<uid>:snap:날짜`(최근 4개, 설정에서 복원).
 - 데이터 다이어트: `archiveSweep`이 부팅 시 완료 후 keepMonths 지난 할 일·세션, 종료 후 5년 지난 확정 종료 일정을 보관함으로 이동(+tombstone).
 

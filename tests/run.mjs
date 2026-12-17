@@ -4444,6 +4444,90 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── Phase 4: 다이어리 편의성·군살 정리 ─────────────────────────
+{
+  section('Phase 4: 다이어리 편의성과 군살 정리');
+  // 1) 구버전 lastview='next' 폴백 → GTD 보드
+  const legacy = boot(baseState(), { lastview: 'next', lastAuth: { id: 'u1', email: 'test@example.com' } });
+  ck('구버전 lastview(next)는 고아 뷰 대신 GTD 보드로 복원', legacy.$('#viewTitle').textContent === 'GTD 보드' && !legacy.getErr());
+  legacy.window.close();
+
+  // 2) 다이어리 필기 중 상단 바 날짜 이동, 동기화 상태·뽀모도로 미니 타이머, 데스크톱 올가미 크기·회전 및 단축키
+  const ds = '2026-06-17', key = 'flowdo.diary.ink.v1:u1:day:' + ds;
+  const { window: w, $, $$, getErr } = boot(baseState({
+    tasks: [{ id: 'dt1', title: '다이어리할일', status: 'next', priority: 2, due: ds, tags: [], createdAt: 1, updatedAt: 1 }],
+  }), { lastview: 'diary', lastAuth: { id: 'u1', email: 'test@example.com' } });
+  Object.defineProperty(w.navigator, 'maxTouchPoints', { value: 0, configurable: true });
+  const stroke = { id: 's1', side: 0, at: 1, width: 2, marker: false, linear: true, color: '#173864', points: [[200, 200], [260, 200]] };
+  w.localStorage.setItem(key, JSON.stringify([stroke]));
+  $('.diary-range').click(); $('.date-picker input').value = ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode="day"]').click();
+  ck('다이어리 상단 바에 필기 동기화 뱃지와 날짜 이동 버튼 존재',
+    !!$('#diaryInkBadge') && !!$('#diaryBarPrev') && !!$('#diaryBarNext') && $('#diaryInkBadge').textContent.includes('필기 로컬'));
+
+  // 다이어리 할 일 원탭 뽀모도로 시작 후 다이어리로 복귀 시 상단 미니 타이머 표시
+  $('.diary-todos .diary-pomo-btn').click();
+  ck('다이어리 할 일에서 원탭 뽀모도로 시작', $('#viewTitle').textContent === '뽀모도로' && w.__pomo.running);
+  $('.nav[data-view="diary"]').click();
+  ck('뽀모도로 실행 중 다이어리 상단에 미니 타이머 표시', !$('#diaryPomoMini').hidden && /\d\d:\d\d/.test($('#diaryPomoMini').textContent));
+  $('#diaryPomoMini').click(); $('#pomoToggle').click();
+
+  // 타임박스 상단 다이어리 바로가기
+  $('.nav[data-view="plan"]').click();
+  $('#cal-diary').click();
+  ck('타임박스에서 다이어리 바로가기 버튼 동작', !!$('.diary'));
+
+  // 데스크톱 올가미: 마우스 선택 → 크기·회전 컨트롤 + 단축키(Ctrl+Z/C/V/Delete) + 올가미 중 상단 바 날짜 이동
+  $('.diary-range').click(); $('.date-picker input').value = ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change')); $('[data-mode="day"]').click();
+  const layer = $('.diary-ink');
+  layer.getBoundingClientRect = () => new w.DOMRect(0, 0, 724, 912);
+  const mTrace = pts => pts.forEach(([x, y], i) => {
+    const ev = new w.MouseEvent('pointer' + (i === 0 ? 'down' : i === pts.length - 1 ? 'up' : 'move'), { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+    Object.defineProperties(ev, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+    layer.dispatchEvent(ev);
+  });
+  $('button[data-tool="lasso"]').click();
+  mTrace([[170, 170], [290, 170], [290, 230], [170, 230], [170, 170]]);
+  ck('데스크톱 마우스 올가미 선택 시 크기·회전 버튼 노출', !$('.diary-lasso-transform').hidden);
+  $('.diary-lasso-transform').click();
+  $('.diary-lasso-edit [data-lscale="1.18"]').click();
+  $('.diary-lasso-edit [data-lturn="15"]').click();
+  const afterDesk = JSON.parse(w.localStorage.getItem(key))[0];
+  ck('데스크톱 올가미 버튼으로 확대 및 회전 반영', afterDesk.width > 2 && Math.abs(afterDesk.points[1][1] - afterDesk.points[0][1]) > 5);
+  // Ctrl+Z로 회전 실행 취소
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+  const afterUndo = JSON.parse(w.localStorage.getItem(key))[0];
+  ck('다이어리에서 Ctrl+Z 단축키로 직전 회전 실행 취소', Math.abs(afterUndo.points[1][1] - afterUndo.points[0][1]) < 0.5);
+  // 다시 선택 → Ctrl+C 복사 → 올가미 모드 그대로 상단 바 다음 날 이동 → Ctrl+V 붙여넣기 대기
+  mTrace([[150, 150], [320, 150], [320, 250], [150, 250], [150, 150]]);
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+  $('#diaryBarNext').click();
+  ck('올가미 모드에서도 화살표 전환 없이 상단 바에서 다음 날로 이동하고 붙여넣기 유지',
+    $('.diary').dataset.period === 'day:2026-06-18' && !$('.diary-lasso-paste').disabled);
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+  ck('다이어리 Ctrl+V 단축키로 붙여넣기 대기 활성화', $('.diary-lasso-paste').getAttribute('aria-pressed') === 'true');
+  // 이전 날로 돌아가 Delete 단축키로 선택 삭제
+  $('#diaryBarPrev').click();
+  const layer2 = $('.diary-ink');
+  layer2.getBoundingClientRect = () => new w.DOMRect(0, 0, 724, 912);
+  [[150, 150], [320, 150], [320, 250], [150, 250], [150, 150]].forEach(([x, y], i) => {
+    const ev = new w.MouseEvent('pointer' + (i === 0 ? 'down' : i === 4 ? 'up' : 'move'), { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+    Object.defineProperties(ev, { pointerId: { value: 2 }, pointerType: { value: 'mouse' } });
+    layer2.dispatchEvent(ev);
+  });
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+  ck('다이어리 Delete 단축키로 선택한 올가미 획 삭제',
+    !JSON.parse(w.localStorage.getItem(key)).some(x => x.points) && !$('.diary-ink path[data-id]'));
+
+  // 3) 설정 그룹화 및 standalone 시 설치 카드 숨김
+  w.matchMedia = q => ({ matches: q.includes('standalone') });
+  $('.nav[data-view="settings"]').click();
+  ck('설정이 4개 섹션으로 그룹화되고 앱 실행 중(standalone) 설치 카드 숨김',
+    $$('.set-sec-title').length === 4 && !$('#install-area') && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

@@ -244,15 +244,7 @@ input,textarea,select{font-family:inherit}
 .overdue-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(210,72,63,.08);border:1px solid rgba(210,72,63,.28);color:var(--red);border-radius:11px;padding:10px 12px;font-size:13px;font-weight:600;margin-bottom:10px}
 .overdue-banner button{border:none;background:none;color:var(--red);font-weight:700;cursor:pointer;font-size:13px;white-space:nowrap}
 
-.tb-week{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:thin}
-.day-cell{flex:0 0 auto;width:52px;text-align:center;padding:7px 0;border-radius:12px;border:1px solid var(--border);background:var(--panel);cursor:pointer;transition:.1s}
-.day-cell:hover{border-color:var(--accent)}
-.day-cell .dow{font-size:11px;color:var(--muted)}
-.day-cell .dom{font-size:18px;font-weight:700;margin-top:1px}
-.day-cell.sel{background:var(--accent);border-color:var(--accent)}
-.day-cell.sel .dow,.day-cell.sel .dom{color:var(--on-accent)}
-.day-cell.today:not(.sel){border-color:var(--accent);color:var(--accent)}
-.day-cell.today:not(.sel) .dom{color:var(--accent)}
+/* (주간 스트립 제거됨 — 미니 달력 + 일/주/월 캘린더로 통합) */
 
 .calendar{flex:1;background:var(--panel);border:1px solid var(--border);border-radius:14px;overflow-y:auto;box-shadow:var(--shadow);min-height:0}
 .cal-grid{position:relative;margin:8px 8px 12px 0}
@@ -603,10 +595,14 @@ input,textarea,select{font-family:inherit}
 .weight-pick button.sel[data-w="light"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
 .weight-pick button.sel[data-w="focus"]{background:var(--focus);border-color:var(--focus);color:#fff;font-weight:600}
 .modal-foot{padding:14px 20px;border-top:1px solid var(--border);display:flex;gap:10px;justify-content:flex-end}
-.seg{display:flex;background:var(--panel-2);border:1px solid var(--border);border-radius:10px;padding:3px}
-.seg button{border:none;background:none;color:var(--muted);padding:6px 12px;border-radius:8px;font-size:13px}
-.seg button.sel{background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
 .note{font-size:12px;color:var(--muted);line-height:1.5}
+.set-sec-title{font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.3px;margin:8px 2px -8px}
+.set-adv{border-top:1px solid var(--border);padding-top:10px;margin-top:4px}
+.set-adv summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted)}
+.set-adv-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.memo-dates-wrap{border-top:1px solid var(--border);padding-top:8px}
+.memo-dates-wrap summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.memo-dates-wrap[open] summary{margin-bottom:8px}
 /* 체크리스트 (할 일 세부 항목) */
 .cl-count{color:var(--muted);font-weight:600;font-size:12px;text-transform:none;margin-left:4px}
 #f-checklist{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
@@ -742,6 +738,27 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-actions{gap:clamp(5px,1.2vw,18px)}
 .diary-actions button,.diary-head button,.diary-check,.diary-day-add,.diary-tools button{display:grid;place-items:center;min-height:40px;min-width:36px}
 .diary #diaryToday{border:1px solid #566878;border-radius:8px;min-height:34px;width:4.1em}
+.diary-bar-nav{min-width:30px;min-height:34px;border-radius:8px}
+#diaryBarNext svg{transform:rotate(180deg)}
+.diary-pomo-mini{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:18px;border:1px solid #3f6fa3;color:#1b528f;background:#eaf2fb;font-size:13px;font-weight:650;font-variant-numeric:tabular-nums;min-height:32px}
+.diary-pomo-mini[hidden]{display:none}
+.diary-ink-badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--sub);padding:4px 8px;border-radius:16px;border:1px solid #94a0ac55;min-height:30px;white-space:nowrap}
+.diary-ink-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:#94a0ac}
+.diary-ink-badge.on::before{background:#3c8a67}
+.diary-ink-badge.busy::before{background:#3f6fa3}
+.diary-ink-badge.err{color:#a53c35;border-color:#d2483f66}
+.diary-ink-badge.err::before{background:#d2483f}
+.diary-agenda.has-extra{color:#1b528f;font-weight:650}
+.diary-pomo-btn{display:grid;place-items:center;width:28px;height:28px;color:var(--sub);opacity:.7;flex:none}
+.diary-pomo-btn:hover{opacity:1;color:#1b528f}
+.diary-tools .diary-lasso-transform{display:none}
+.has-lasso .diary-tools .diary-lasso-transform:not([hidden]){display:grid;order:3;font-size:14px;min-width:48px}
+.diary-lasso-edit{bottom:78px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:8px 12px}
+.diary-lasso-edit button{min-width:38px;min-height:36px;border-radius:10px;border:1px solid #c7c4be;padding:0 10px;font-size:15px}
+.diary-lasso-edit button:hover{background:#f3efe6}
+@media(max-width:700px){
+  .diary-ink-badge span{display:none}
+}
 .diary-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;overflow-anchor:none;position:relative}
 .diary.writing.pen-only .diary-scroll{touch-action:none}
 /* 지면 아래의 메모 입력란과 도구 모음에도 직접 적용한다. 팝업의 입력과 선택은 유지한다. */
