@@ -47,7 +47,7 @@
 
   // Pomodoro runtime (lives across view switches)
   // remaining은 표시용 캐시다. 진행 중 정답은 endAt(만료 시각)이라 창을 내려 setInterval이 늦춰져도 시간이 정확하다.
-  const pomo = { mode:'focus', remaining:25*60, running:false, taskId:'', cycle:0, interval:null, endAt:null, pipWin:null };
+  const pomo = { mode:'focus', remaining:25*60, running:false, taskId:'', cycle:0, interval:null, endAt:null, pipWin:null, sessionLen:null, focusDismissed:false };
 
   function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 
@@ -191,6 +191,7 @@
   // 다음 실행 시 복원할 화면(필터 뷰·설정 제외)
   const RESTORABLE_VIEWS = new Set(['today','suggest','plan','diary','pomodoro','gtdboard','memo','inbox','next','waiting','someday','done','review','weekreview']);
   function setView(v, filter=null){
+    if(v==='suggest' && currentView!=='suggest') suggestTouched=false;
     currentView=v; currentFilter=filter;
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v && !filter));
     if(!filter && RESTORABLE_VIEWS.has(v)) try{ localStorage.setItem('flowdo.lastview', v); }catch(_){}
@@ -201,6 +202,7 @@
   // ---------- Render ----------
   function render(){
     $('.app').classList.toggle('diary-open',currentView==='diary');
+    $('.app').classList.toggle('pomo-focus-mode', currentView==='pomodoro' && pomo.running && !pomo.focusDismissed);
     if(currentView!=='diary'){ diaryFocus=false; diaryGesture?.interrupt?.(); diaryGesture=null; diaryResize?.disconnect(); }
     renderSidebarCounts();
     renderProjectNav();
@@ -915,8 +917,8 @@
   function quickAddBar(){
     const bar=el(`<div class="quickadd">
       <span>${cic('plus')}</span>
-      <input id="quickInput" placeholder="빠른 추가 —  예) 보고서 작성 !1 @연구 #논문 투고 오늘" />
-      <span class="hint">!우선순위 · @태그 · #프로젝트 · 오늘/내일</span>
+      <input id="quickInput" placeholder="빠른 추가 — 예) 보고서 작성 30분 !1 @연구 #논문 투고 내일" />
+      <span class="hint">소요(15분) · !우선순위 · @태그 · #프로젝트 · 날짜</span>
     </div>`);
     const input=bar.querySelector('#quickInput');
     input.addEventListener('keydown', e=>{ if(isEnterKey(e) && input.value.trim()){ quickAdd(input.value.trim()); input.value=''; } });
@@ -939,7 +941,7 @@
     // 자동 규칙: 최종 제목에 등록 키워드가 있으면 빈 값만 비파괴적으로 채운다(직접 지정한 값은 유지).
     const auto=matchAutoRule(title, state.settings.autoRules||[]);
     if(!prioSet && auto.priority!=null) priority=auto.priority;
-    const estimate = auto.estimate!=null ? auto.estimate : null;
+    const estimate = parsed.estimate!=null ? parsed.estimate : (auto.estimate!=null ? auto.estimate : null);
     const weight = auto.weight!=null ? auto.weight : null;
     state.tasks.push({id:uid(),title,notes:'',status,priority,tags:[...new Set(tags)],projectId,due,dueTime:null,repeat:null,estimate,weight,subtasks:[],block:null,createdAt:Date.now(),updatedAt:Date.now(),completedAt:null});
     save(); render();
@@ -3867,17 +3869,22 @@
 
   // ---------- Pomodoro ----------
   function pomoLen(mode){ const s=state.settings; return (mode==='focus'?s.focus:mode==='short'?s.short:s.long)*60; }
+  function pomoSessionLen(){ return pomo.mode==='focus' && pomo.sessionLen ? pomo.sessionLen : pomoLen(pomo.mode); }
   function renderPomodoro(){
+    const s=state.settings;
     $('#viewTitle').textContent='뽀모도로';
-    $('#viewSub').textContent='집중 25분 · 휴식 5분 — 할 일에 집중 세션을 쌓으세요';
+    $('#viewSub').textContent=`집중 ${s.focus}분 · 휴식 ${s.short}분 — 할 일에 집중 세션을 쌓으세요`;
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.view==='pomodoro'));
     content.innerHTML='';
-    const s=state.settings;
     const active=sortTasks(state.tasks.filter(t=>!isDone(t)&&t.status!=='someday'));
+    const curTask=pomo.taskId ? state.tasks.find(t=>t.id===pomo.taskId && !isDone(t)) : null;
     const opts=active.map(t=>`<option value="${t.id}" ${t.id===pomo.taskId?'selected':''}>${esc(t.title)}${sessionsForTask(t.id)?' · '+sessionsForTask(t.id)+'회':''}</option>`).join('');
     const totalToday=todaySessions().length;
     const focusMin=todaySessions().reduce((a,b)=>a+(b.duration||0),0);
     const wrap=el(`<div class="pomo ${pomo.running?'pomo-running':''}">
+      <div class="pomo-focus-bar">
+        <button class="btn ghost sm" id="pomoFocusToggle">${pomo.running&&!pomo.focusDismissed?'집중 화면 나가기':'집중 화면'}</button>
+      </div>
       <div class="pomo-modes">
         <button data-m="focus" class="${pomo.mode==='focus'?'sel':''}">집중</button>
         <button data-m="short" class="${pomo.mode==='short'?'sel brk':''}">짧은 휴식</button>
@@ -3895,11 +3902,12 @@
       </div>
       <div class="pomo-controls">
         <button class="btn primary" id="pomoToggle">시작</button>
-        ${pomo.mode==='focus'?`<button class="btn ok" id="pomoDone">완료</button>`:''}
+        ${pomo.mode==='focus'?`<button class="btn ok" id="pomoDone">세션 종료</button>`:''}
         <button class="btn" id="pomoReset">초기화</button>
         <button class="btn" id="pomoSkip">건너뛰기</button>
       </div>
       ${pipSupported()?`<button class="btn ghost" id="pomoPip">${svgIco('clock')} 작은 창으로 띄우기</button>`:''}
+      <div class="pomo-active-task" id="pomoActiveTask" ${curTask?'':'hidden'}></div>
       <div class="pomo-task">
         <div style="font-size:13px;color:var(--muted);font-weight:600">${svgIco('target')} 집중할 할 일</div>
         <select id="pomoTask"><option value="">— 선택 안 함 —</option>${opts}</select>
@@ -3909,40 +3917,84 @@
         <div class="pomo-stat"><div class="n">${focusMin}</div><div class="l">오늘 집중(분)</div></div>
         <div class="pomo-stat"><div class="n">${pomo.cycle}</div><div class="l">이번 사이클</div></div>
       </div>
-      <div class="pomo-settings">
-        <label>집중<input type="number" id="set-focus" min="1" max="90" value="${s.focus}"></label>
-        <label>짧은 휴식<input type="number" id="set-short" min="1" max="30" value="${s.short}"></label>
-        <label>긴 휴식<input type="number" id="set-long" min="1" max="60" value="${s.long}"></label>
-        <label>긴 휴식 주기<input type="number" id="set-every" min="2" max="8" value="${s.longEvery}"></label>
-      </div>
+      <details class="pomo-settings-wrap">
+        <summary>타이머 시간 설정 (${s.focus}분 / ${s.short}분 / ${s.long}분)</summary>
+        <div class="pomo-settings">
+          <label>집중<input type="number" id="set-focus" min="1" max="90" value="${s.focus}"></label>
+          <label>짧은 휴식<input type="number" id="set-short" min="1" max="30" value="${s.short}"></label>
+          <label>긴 휴식<input type="number" id="set-long" min="1" max="60" value="${s.long}"></label>
+          <label>긴 휴식 주기<input type="number" id="set-every" min="2" max="8" value="${s.longEvery}"></label>
+        </div>
+      </details>
     </div>`);
     content.appendChild(wrap);
+    renderPomoActiveTask(wrap.querySelector('#pomoActiveTask'));
     renderSidebarCounts();
+    wrap.querySelector('#pomoFocusToggle').onclick=()=>{
+      if(!pomo.running){ pomo.focusDismissed=false; togglePomo(); return; }
+      pomo.focusDismissed=!pomo.focusDismissed;
+      paintPomo();
+    };
     wrap.querySelectorAll('.pomo-modes button').forEach(b=>b.onclick=()=>switchMode(b.dataset.m,true));
     wrap.querySelector('#pomoToggle').onclick=togglePomo;
-    wrap.querySelector('#pomoReset').onclick=()=>{ stopTick(); pomo.running=false; pomo.remaining=pomoLen(pomo.mode); paintPomo(); };
+    wrap.querySelector('#pomoReset').onclick=()=>{ stopTick(); pomo.running=false; pomo.sessionLen=null; pomo.focusDismissed=false; pomo.remaining=pomoLen(pomo.mode); paintPomo(); };
     const doneBtn=wrap.querySelector('#pomoDone'); if(doneBtn) doneBtn.onclick=finishEarly;
     const pipBtn=wrap.querySelector('#pomoPip'); if(pipBtn) pipBtn.onclick=openPomoPip;
     wrap.querySelector('#pomoSkip').onclick=()=>completePhase(false);
-    wrap.querySelector('#pomoTask').onchange=e=>pomo.taskId=e.target.value;
+    wrap.querySelector('#pomoTask').onchange=e=>{ pomo.taskId=e.target.value; renderPomoActiveTask(wrap.querySelector('#pomoActiveTask')); paintPomo(); };
     ['focus','short','long','every'].forEach(k=>{
       const id={focus:'set-focus',short:'set-short',long:'set-long',every:'set-every'}[k];
       wrap.querySelector('#'+id).onchange=e=>{
         const v=Math.max(1,+e.target.value||1);
         if(k==='every') state.settings.longEvery=v; else state.settings[k]=v;
-        save(); if(!pomo.running) pomo.remaining=pomoLen(pomo.mode); paintPomo();
+        save(); if(!pomo.running){ pomo.sessionLen=null; pomo.remaining=pomoLen(pomo.mode); }
+        const sum=wrap.querySelector('.pomo-settings-wrap summary');
+        if(sum) sum.textContent=`타이머 시간 설정 (${state.settings.focus}분 / ${state.settings.short}분 / ${state.settings.long}분)`;
+        $('#viewSub').textContent=`집중 ${state.settings.focus}분 · 휴식 ${state.settings.short}분 — 할 일에 집중 세션을 쌓으세요`;
+        paintPomo();
       };
     });
     paintPomo();
   }
+  function renderPomoActiveTask(host){
+    if(!host) return;
+    const t=pomo.taskId ? state.tasks.find(x=>x.id===pomo.taskId && !isDone(x)) : null;
+    host.hidden=!t;
+    host.innerHTML='';
+    if(!t) return;
+    const head=el(`<div class="pomo-at-head">
+      <div class="pomo-at-title">${esc(t.title)}</div>
+      <button class="btn sm ok" id="pomoTaskDone">✓ 할 일 완료</button>
+    </div>`);
+    head.querySelector('#pomoTaskDone').onclick=()=>{
+      const tid=t.id;
+      if(pomo.mode==='focus'){
+        const elapsed=Math.max(0, pomoSessionLen()-pomo.remaining);
+        if(elapsed>=60){ logSession(Math.max(1,Math.round(elapsed/60))); pomo.cycle++; }
+        stopTick(); pomo.running=false; pomo.sessionLen=null; pomo.focusDismissed=false; pomo.remaining=pomoLen('focus');
+      }
+      pomo.taskId='';
+      toggleDone(tid);
+    };
+    host.appendChild(head);
+    if(Array.isArray(t.subtasks) && t.subtasks.length){
+      const list=el(`<div class="pomo-at-subs"></div>`);
+      t.subtasks.forEach(st=>{
+        const row=el(`<label class="pomo-at-sub ${st.done?'done':''}"><input type="checkbox" ${st.done?'checked':''} /><span>${esc(st.title)}</span></label>`);
+        row.querySelector('input').onchange=e=>{ st.done=e.target.checked; t.updatedAt=Date.now(); save(); row.classList.toggle('done',st.done); };
+        list.appendChild(row);
+      });
+      host.appendChild(list);
+    }
+  }
   function switchMode(m,manual){
     if(pomo.running && manual && !confirm('진행 중인 타이머를 멈추고 전환할까요?')) return;
-    stopTick(); pomo.running=false; pomo.mode=m; pomo.remaining=pomoLen(m);
+    stopTick(); pomo.running=false; pomo.mode=m; pomo.sessionLen=null; pomo.focusDismissed=false; pomo.remaining=pomoLen(m);
     if(currentView==='pomodoro') renderPomodoro(); else paintPomo();
   }
   function togglePomo(){
     if(pomo.running){ stopTick(); pomo.running=false; }
-    else { pomo.running=true; startTick(); }
+    else { pomo.running=true; pomo.focusDismissed=false; startTick(); }
     paintPomo();
   }
   function startTick(){
@@ -3962,18 +4014,21 @@
     if(pomo.interval){ clearInterval(pomo.interval); pomo.interval=null; }
     pomo.endAt=null; keepAwake(false);
   }
-  // natural=시간을 다 채움(소리·알림), earlyMin=사용자가 일찍 '완료'를 눌러 기록할 실제 집중 분
+  // natural=시간을 다 채움(소리·알림), earlyMin=사용자가 일찍 '세션 종료'를 눌러 기록할 실제 집중 분
   function completePhase(natural, earlyMin){
     stopTick();
     const early = earlyMin!=null;
+    const fullMin = Math.max(1, Math.round(pomoSessionLen()/60));
     if(pomo.mode==='focus'){
-      if(natural||early){ logSession(early?earlyMin:state.settings.focus); pomo.cycle++; beep(2); }
+      if(natural||early){ logSession(early?earlyMin:fullMin); pomo.cycle++; beep(2); }
       const longTime = pomo.cycle>0 && pomo.cycle % state.settings.longEvery===0;
       pomo.mode = longTime?'long':'short';
     } else {
       if(natural) beep(1);
       pomo.mode='focus';
     }
+    pomo.sessionLen=null;
+    pomo.focusDismissed=false;
     pomo.remaining=pomoLen(pomo.mode);
     pomo.running=false;
     if(currentView==='pomodoro') renderPomodoro(); else paintPomo();
@@ -3987,7 +4042,7 @@
   // 일찍 끝냈을 때 — 남은 시간을 버리고 '실제로 집중한 만큼'만 기록한다(예상 시간을 부풀리지 않는다).
   function finishEarly(){
     if(pomo.mode!=='focus') return;
-    const elapsed=Math.max(0, pomoLen('focus')-pomo.remaining);
+    const elapsed=Math.max(0, pomoSessionLen()-pomo.remaining);
     if(elapsed<=0) return; // 시작도 안 한 세션은 기록할 것이 없다(버튼도 비활성)
     completePhase(false, Math.max(1, Math.round(elapsed/60)));
   }
@@ -3998,7 +4053,11 @@
   function paintPomo(){
     const mini=$('#pomoMini'), miniT=$('#pomoMiniTime');
     if(mini){ mini.style.display=pomo.running?'inline-flex':'none'; if(miniT) miniT.textContent=fmtClock(pomo.remaining); }
-    const doneBtn=$('#pomoDone'); if(doneBtn) doneBtn.disabled = pomo.remaining>=pomoLen('focus'); // 아직 1초도 안 지났으면 기록할 것이 없다
+    const total=pomoSessionLen();
+    const doneBtn=$('#pomoDone'); if(doneBtn) doneBtn.disabled = pomo.remaining>=total; // 아직 1초도 안 지났으면 기록할 것이 없다
+    const focusActive = currentView==='pomodoro' && pomo.running && !pomo.focusDismissed;
+    $('.app')?.classList.toggle('pomo-focus-mode', focusActive);
+    const ft=$('#pomoFocusToggle'); if(ft) ft.textContent = focusActive ? '집중 화면 나가기' : '집중 화면';
     paintTitle(); paintPip();
     if(currentView!=='pomodoro') return;
     const tEl=$('#pomoTime'); if(!tEl) return;
@@ -4006,7 +4065,7 @@
     const st=$('#pomoState');
     const taskName = pomo.taskId ? (state.tasks.find(t=>t.id===pomo.taskId)||{}).title : '';
     st.textContent = pomo.mode==='focus' ? (taskName||'집중 시간') : (pomo.mode==='short'?'짧은 휴식':'긴 휴식');
-    const arc=$('#pomoArc'); if(arc){ const total=pomoLen(pomo.mode); const frac=pomo.remaining/total; arc.style.strokeDashoffset=String(339.3*(1-frac)); }
+    const arc=$('#pomoArc'); if(arc){ const frac=pomo.remaining/total; arc.style.strokeDashoffset=String(339.3*(1-frac)); }
     const tog=$('#pomoToggle'); if(tog){ tog.textContent=pomo.running?'일시정지':'시작'; }
     document.querySelector('.pomo')?.classList.toggle('pomo-running',pomo.running);
     $('#pomoMini') && ($('#pomoMini').style.display=pomo.running?'inline-flex':'none');
@@ -4086,8 +4145,12 @@
       }
     }catch(e){}
   }
-  function startPomoForTask(id){
-    pomo.taskId=id; pomo.mode='focus'; pomo.remaining=pomoLen('focus');
+  function startPomoForTask(id, customMin){
+    if(pomo.running && pomo.taskId && pomo.taskId!==id && !confirm('진행 중인 타이머를 멈추고 이 할 일로 전환할까요?')) return;
+    pomo.taskId=id; pomo.mode='focus';
+    pomo.sessionLen=(customMin&&customMin>0)?Math.round(customMin)*60:null;
+    pomo.remaining=pomoSessionLen();
+    pomo.focusDismissed=false;
     pomo.running=true; setView('pomodoro'); startTick(); paintPomo();
   }
 
@@ -4327,6 +4390,22 @@
     const valid=editSubtasks.filter(s=>s.title.trim());
     c.textContent=valid.length?`${valid.filter(s=>s.done).length}/${valid.length}`:'';
   }
+  function syncEstChips(){
+    const val=+$('#f-estimate')?.value||0;
+    document.querySelectorAll('#estChips button').forEach(b=>b.classList.toggle('sel', +b.dataset.est===val));
+  }
+  function updateTaskMoreSummary(t){
+    const sum=$('#taskMoreSummary'); if(!sum) return;
+    const bits=[];
+    if(t?.notes) bits.push('메모');
+    if(t?.subtasks?.length) bits.push(`체크리스트 ${t.subtasks.length}`);
+    if(t?.projectId) bits.push('프로젝트');
+    if(t?.tags?.length) bits.push('태그');
+    if(t?.repeat) bits.push('반복');
+    if(t?.weight) bits.push(t.weight==='focus'?'집중':'가벼움');
+    if(t?.block) bits.push('타임블록');
+    sum.textContent=bits.length?'· '+bits.join(' · '):'';
+  }
   function openTask(id){
     editingId=id;
     const t=id?state.tasks.find(x=>x.id===id):null;
@@ -4343,11 +4422,18 @@
     $('#f-repeat').value=t?(t.repeat||''):'';
     $('#f-tags').value=t?(t.tags||[]).join(', '):(currentFilter&&currentFilter.type==='tag'?currentFilter.value:'');
     $('#f-estimate').value=t?(t.estimate||''):'';
+    syncEstChips();
     setPrio(t?t.priority:4);
     setWeight(t?(t.weight||null):null);
     $('#f-blockdate').value=t&&t.block?t.block.date:'';
     $('#f-blockstart').value=t&&t.block?minToHHMM(t.block.start):'';
     $('#f-blockdur').value=t&&t.block?t.block.duration:'';
+    const more=$('#taskMore');
+    if(more){
+      const hasDetail=!!(t && (t.notes||(t.subtasks&&t.subtasks.length)||t.projectId||(t.tags&&t.tags.length)||t.weight||t.repeat||t.block)) || !!currentFilter;
+      more.open=hasDetail;
+      updateTaskMoreSummary(t);
+    }
     $('#taskOverlay').classList.add('show');
     setTimeout(()=>$('#f-title').focus(),50);
   }
@@ -4373,13 +4459,14 @@
     const title=$('#f-title').value.trim(); if(!title){ $('#f-title').focus(); return; }
     const tags=$('#f-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
     let block=null;
+    const est=(+$('#f-estimate').value||null);
     const bd=$('#f-blockdate').value, bs=$('#f-blockstart').value;
-    if(bd&&bs){ block={date:bd,start:hhmmToMin(bs),duration:+($('#f-blockdur').value)||60}; }
+    if(bd&&bs){ block={date:bd,start:hhmmToMin(bs),duration:+($('#f-blockdur').value)||est||60}; }
     const due=$('#f-due').value||null;
     const subtasks=editSubtasks.filter(s=>s.title.trim()).map(s=>({id:s.id,title:s.title.trim(),done:!!s.done}));
     const data={title,notes:$('#f-notes').value.trim(),status:$('#f-status').value,
       projectId:$('#f-project').value,due,dueTime:due?($('#f-duetime').value||null):null,repeat:$('#f-repeat').value||null,tags,priority:selectedPrio,weight:selectedWeight,
-      estimate:(+$('#f-estimate').value||null),block,subtasks};
+      estimate:est,block,subtasks};
     if(editingId){
       const t=state.tasks.find(x=>x.id===editingId);
       const due=t.due,status=t.status;
@@ -4489,6 +4576,7 @@
   // 설계 원칙: AI는 추천만, 결정은 사람. 자동 배치/삭제 금지.
   // 추천 점수(suggestScore 등)는 logic.js
   let suggestMin = 15;
+  let suggestTouched = false;
   const GAP_OPTS = [5,10,15,30,60];
   let energyMode = null;     // 사용자가 고른 에너지 모드(비영속) 'light'|'focus'|null
   let energyTouched = false; // 사용자가 직접 골랐는가(시간대 기본 표시와 구분)
@@ -4497,8 +4585,22 @@
     $('#viewSub').textContent='지금 가진 시간으로 할 수 있는 가장 좋은 일';
     document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.view==='suggest'));
     content.innerHTML='';
+    const today=todayStr(), now=new Date(), nowMin=now.getHours()*60+now.getMinutes();
+    const todayEvs=(state.events||[]).filter(ev=>eventOccursOn(ev,today));
+    const gap=detectCurrentGap(today, nowMin, todayEvs, state.tasks);
+    if(!suggestTouched && gap.state==='gap' && gap.minutes>=5){
+      suggestMin=Math.min(120, gap.minutes);
+    }
+    const gapNotice = gap.state==='gap'
+      ? (gap.minutes>=5
+          ? `다음 일정 ‘${esc(gap.nextTitle)}’(${minToHHMM(gap.nextStart)})까지 <b>${gap.minutes}분 틈</b>이 있어요`
+          : `곧 ‘${esc(gap.nextTitle)}’(${minToHHMM(gap.nextStart)}) 시작이에요`)
+      : (gap.state==='busy'
+          ? `지금 ‘${esc(gap.currentTitle)}’ 진행 중 (${minToHHMM(gap.until)}까지, ${gap.remaining}분 남음)`
+          : '');
     const wrap=el(`<div class="suggest">
       <div class="gap-pick">
+        ${gapNotice?`<div class="gap-banner" id="gapBanner">${cic('clock')} <span>${gapNotice}</span></div>`:''}
         <div class="q">${svgIco('clock')} 지금 몇 분의 틈이 있나요?</div>
         <div class="gap-chips" id="gapChips"></div>
       </div>
@@ -4507,9 +4609,15 @@
     </div>`);
     content.appendChild(wrap);
     const chips=wrap.querySelector('#gapChips');
-    GAP_OPTS.forEach(m=>{ const b=el(`<button class="${m===suggestMin?'sel':''}">${m}분</button>`); b.onclick=()=>{suggestMin=m;renderSuggest();}; chips.appendChild(b); });
-    const custom=el(`<input type="number" min="5" step="5" placeholder="직접" value="${GAP_OPTS.includes(suggestMin)?'':suggestMin}">`);
-    custom.onchange=()=>{ const v=+custom.value; if(v>0){ suggestMin=v; renderSuggest(); } };
+    const detectedMin = (gap.state==='gap' && gap.minutes>=5 && gap.minutes<=120 && !GAP_OPTS.includes(gap.minutes)) ? gap.minutes : null;
+    if(detectedMin){
+      const b=el(`<button class="detected ${detectedMin===suggestMin?'sel':''}" data-gap="${detectedMin}">지금 틈 ${detectedMin}분</button>`);
+      b.onclick=()=>{ suggestTouched=true; suggestMin=detectedMin; renderSuggest(); };
+      chips.appendChild(b);
+    }
+    GAP_OPTS.forEach(m=>{ const b=el(`<button class="${m===suggestMin?'sel':''}">${m}분</button>`); b.onclick=()=>{suggestTouched=true;suggestMin=m;renderSuggest();}; chips.appendChild(b); });
+    const custom=el(`<input type="number" min="5" step="5" placeholder="직접" value="${(GAP_OPTS.includes(suggestMin)||suggestMin===detectedMin)?'':suggestMin}">`);
+    custom.onchange=()=>{ const v=+custom.value; if(v>0){ suggestTouched=true; suggestMin=v; renderSuggest(); } };
     chips.appendChild(custom);
 
     // 에너지/집중도 토글(비영속). cold-start 게이트: weight 설정 task가 임계 미만이면 #energyChips 비노출.
@@ -4547,12 +4655,13 @@
       return;
     }
     cands.forEach(({t,reason},i)=>{
+      const alreadyToday = t.due===today;
       const card=el(`<div class="sg-card ${i===0?'top':''}">
         <span class="sg-rank">${i===0?'★':i+1}</span>
         <div class="sg-body"><div class="sg-title">${esc(t.title)}</div><div class="sg-meta"></div></div>
         <div class="sg-actions">
           <button class="btn sm primary" data-a="focus">${svgIco('pomo')} 집중</button>
-          <button class="btn sm" data-a="today">오늘</button>
+          ${alreadyToday?'':`<button class="btn sm" data-a="today">오늘</button>`}
           <button class="btn sm" data-a="done">✓</button>
         </div>
       </div>`);
@@ -4563,8 +4672,11 @@
       if(t.priority<=3) meta.appendChild(el(`<span class="chip" style="color:var(--p${t.priority})">P${t.priority}</span>`));
       if(t.due) meta.appendChild(el(`<span class="chip ${dueCls(t.due)}">${cic('cal')} ${fmtDue(t.due)}</span>`));
       if(t.projectId){ const p=state.projects.find(x=>x.id===t.projectId); if(p) meta.appendChild(el(`<span class="chip">${esc(p.name)}</span>`)); }
-      card.querySelector('[data-a="focus"]').onclick=()=>startPomoForTask(t.id);
-      card.querySelector('[data-a="today"]').onclick=()=>{ moveTaskToday(t); t.updatedAt=Date.now(); save(); renderSuggest(); }; // '오늘로 보내기' 통일 규칙(due=오늘+next 승격, GTD 보드에서 취소 가능)
+      card.querySelector('[data-a="focus"]').onclick=()=>{
+        const fitMin = (t.estimate && t.estimate<state.settings.focus) ? t.estimate : (suggestMin<state.settings.focus ? suggestMin : null);
+        startPomoForTask(t.id, fitMin);
+      };
+      card.querySelector('[data-a="today"]')?.addEventListener('click',()=>{ moveTaskToday(t); t.updatedAt=Date.now(); save(); renderSuggest(); }); // '오늘로 보내기' 통일 규칙(due=오늘+next 승격, GTD 보드에서 취소 가능)
       card.querySelector('[data-a="done"]').onclick=()=>{ toggleDone(t.id); renderSuggest(); };
       card.querySelector('.sg-title').onclick=()=>openTask(t.id);
       list.appendChild(card);
@@ -5684,6 +5796,8 @@
   $('#ev-monthmode').onchange=updateEventModalVisibility;
   document.querySelectorAll('#evDays button').forEach(b=>b.onclick=()=>b.classList.toggle('sel'));
   document.querySelectorAll('#prioPick button').forEach(b=>b.onclick=()=>setPrio(+b.dataset.p));
+  document.querySelectorAll('#estChips button').forEach(b=>b.onclick=()=>{ $('#f-estimate').value=b.dataset.est; syncEstChips(); });
+  $('#f-estimate')?.addEventListener('input', syncEstChips);
   document.querySelectorAll('#weightPick button').forEach(b=>b.onclick=()=>setWeight(selectedWeight===b.dataset.w?null:b.dataset.w)); // 재클릭=해제(null)
   document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('show');}));
   document.addEventListener('keydown',e=>{
@@ -5702,6 +5816,7 @@
         return;
       }
       if($('#sidebar.open')){ closeSidebar(); return; }
+      if(currentView==='pomodoro' && pomo.running && !pomo.focusDismissed){ pomo.focusDismissed=true; paintPomo(); return; }
       if(currentView==='memo' && editingMemoId){ editingMemoId=null; render(); return; }
       return;
     }
@@ -5715,6 +5830,7 @@
       e.preventDefault(); setView('search'); requestAnimationFrame(()=>$('#searchInput')?.focus()); return;
     }
     if(e.metaKey||e.ctrlKey||e.altKey||typing||hasModal||gated) return;
+    if(e.code==='Space' && currentView==='pomodoro'){ e.preventDefault(); togglePomo(); return; }
     if(e.key==='/' && !(currentView==='diary'&&isWriting())){
       e.preventDefault(); setView('search'); requestAnimationFrame(()=>$('#searchInput')?.focus()); return;
     }

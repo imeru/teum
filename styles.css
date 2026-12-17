@@ -436,6 +436,24 @@ input,textarea,select{font-family:inherit}
 .pomo-stat .n{font-size:26px;font-weight:800}
 .pomo-stat .l{font-size:12px;color:var(--muted);margin-top:2px}
 .pomo-settings{display:flex;gap:10px;width:100%;flex-wrap:wrap;justify-content:center}
+.pomo-settings-wrap{width:100%;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:10px 14px}
+.pomo-settings-wrap summary{cursor:pointer;font-size:13px;color:var(--muted);font-weight:600;list-style:none;display:flex;align-items:center;justify-content:center;gap:6px}
+.pomo-settings-wrap[open] summary{margin-bottom:12px}
+.pomo-focus-bar{width:100%;display:flex;justify-content:flex-end;margin-bottom:-12px}
+.pomo-active-task{width:100%;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:13px 16px;box-shadow:var(--shadow)}
+.pomo-at-head{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.pomo-at-title{font-size:15px;font-weight:650;word-break:keep-all}
+.pomo-at-subs{display:flex;flex-direction:column;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.pomo-at-sub{display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer}
+.pomo-at-sub input{width:16px;height:16px;accent-color:var(--green)}
+.pomo-at-sub.done span{text-decoration:line-through;color:var(--muted)}
+/* 진짜 집중 모드: 타이머 실행 중 방해 요소(사이드바·상단바·통계·설정) 숨김 */
+.app.pomo-focus-mode{grid-template-columns:1fr}
+.app.pomo-focus-mode .sidebar,.app.pomo-focus-mode .topbar,
+.app.pomo-focus-mode .pomo-modes,.app.pomo-focus-mode .pomo-task,
+.app.pomo-focus-mode .pomo-stats,.app.pomo-focus-mode .pomo-settings-wrap{display:none}
+.app.pomo-focus-mode .content{display:flex;align-items:center;justify-content:center}
+.app.pomo-focus-mode .pomo{width:100%;max-width:480px}
 .pomo-settings label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;align-items:center}
 .pomo-settings input{width:64px;border:1px solid var(--border);background:var(--panel-2);color:var(--text);border-radius:8px;padding:6px;text-align:center;font-size:14px}
 .chip.pomo{color:var(--p3);border-color:transparent;background:var(--accent-soft)}
@@ -445,6 +463,15 @@ input,textarea,select{font-family:inherit}
 /* Smart suggest (지금 이 틈) */
 .suggest{max-width:640px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
 .gap-pick{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;box-shadow:var(--shadow)}
+.gap-banner{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--accent);background:var(--accent-soft);padding:8px 12px;border-radius:10px;margin-bottom:12px}
+.gap-chips button.detected{border-color:var(--accent);color:var(--accent)}
+.gap-chips button.detected.sel{background:var(--accent);color:var(--on-accent)}
+.est-chips{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.est-chips button{border:1px solid var(--border);background:var(--panel-2);color:var(--muted);border-radius:16px;padding:3px 10px;font-size:12px}
+.est-chips button.sel{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.task-more{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--panel-2)}
+.task-more summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--text)}
+.task-more-body{display:flex;flex-direction:column;gap:12px;margin-top:12px}
 .gap-pick .q{font-size:15px;font-weight:600;margin-bottom:12px}
 .gap-chips{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .gap-chips button{border:1px solid var(--border);background:var(--panel-2);color:var(--text);border-radius:22px;padding:9px 16px;font-size:14px;font-weight:600}

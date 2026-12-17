@@ -167,14 +167,53 @@ function plainEnterLine(evt, formats, lineEmpty){
   return true;
 }
 
-// 빠른 추가 한 줄 문법 파서 — 날짜 토큰을 먼저 떼어내 '#프로젝트 오늘' 순서에서도 프로젝트 매칭이 깨지지 않게 한다.
+// 빠른 추가 한 줄 문법 파서 — 날짜·소요시간·우선순위·태그·프로젝트를 단어 경계 기준으로 안전하게 분리한다.
 function parseQuickAdd(raw, projects, todayDS){
-  let title=String(raw||''), priority=4, prioSet=false, tags=[], projectId='', due=null;
+  let title=String(raw||''), priority=4, prioSet=false, tags=[], projectId='', due=null, estimate=null;
   title=title.replace(/(^|\s)!([1-4])(?=\s|$)/g,(m,sp,p)=>{ priority=+p; prioSet=true; return sp; });
   title=title.replace(/(^|\s)@(\S+)/g,(m,sp,t)=>{ tags.push('@'+t); return sp; });
-  // 단어 경계로 매칭해 '오늘의 일기' 같은 일반 명사를 훼손하지 않는다.
-  if(/(^|\s)오늘(?=\s|$)/.test(title)){ due=todayDS; title=title.replace(/(^|\s)오늘(?=\s|$)/,'$1'); }
-  else if(/(^|\s)내일(?=\s|$)/.test(title)){ due=addDaysDS(todayDS,1); title=title.replace(/(^|\s)내일(?=\s|$)/,'$1'); }
+  // 소요시간: 독립 토큰 '15분', '30m', '20min', '1시간', '1.5시간'
+  title=title.replace(/(^|\s)(\d+(?:\.\d+)?)시간(?=\s|$)/,(m,sp,h)=>{
+    const mins=Math.round(parseFloat(h)*60);
+    if(mins>=5&&mins<=480){ estimate=mins; return sp; }
+    return m;
+  });
+  if(estimate==null){
+    title=title.replace(/(^|\s)(\d+)(?:분|min|m)(?=\s|$)/i,(m,sp,n)=>{
+      const mins=parseInt(n,10);
+      if(mins>=5&&mins<=480){ estimate=mins; return sp; }
+      return m;
+    });
+  }
+  // 날짜: 독립 토큰 오늘/내일/모레, (다음주) 요일, M/D — '오늘의 일기' 같은 단어 내부는 훼손하지 않는다.
+  const dowMap={일:0,월:1,화:2,수:3,목:4,금:5,토:6};
+  const setDue=(re,fn)=>{ if(due) return; title=title.replace(re,(m,sp,...rest)=>{ const res=fn(...rest); if(!res) return m; due=res; return sp; }); };
+  setDue(/(^|\s)오늘(?=\s|$)/,()=>todayDS);
+  setDue(/(^|\s)내일(?=\s|$)/,()=>addDaysDS(todayDS,1));
+  setDue(/(^|\s)모레(?=\s|$)/,()=>addDaysDS(todayDS,2));
+  setDue(/(^|\s)다음주\s*([일월화수목금토])(?:요일)?(?=\s|$)/,(ch)=>{
+    const ws=startOfWeekDS(todayDS);
+    return addDaysDS(ws, 7+dowMap[ch]);
+  });
+  setDue(/(^|\s)([일월화수목금토])요일(?=\s|$)/,(ch)=>{
+    const cur=parseDS(todayDS).getDay();
+    const diff=(dowMap[ch]-cur+7)%7||7;
+    return addDaysDS(todayDS,diff);
+  });
+  setDue(/(^|\s)(\d{1,2})\/(\d{1,2})(?=\s|$)/,(mo,da)=>{
+    const m=parseInt(mo,10), d=parseInt(da,10);
+    if(m<1||m>12||d<1||d>31) return null;
+    const base=parseDS(todayDS);
+    let y=base.getFullYear();
+    let cand=`${y}-${pad(m)}-${pad(d)}`;
+    if(todayStr(new Date(y,m-1,d))!==cand) return null;
+    if(cand<todayDS){
+      y++;
+      cand=`${y}-${pad(m)}-${pad(d)}`;
+      if(todayStr(new Date(y,m-1,d))!==cand) return null;
+    }
+    return cand;
+  });
   const pm=title.match(/#([^\n!]+)$/);
   if(pm){
     const name=pm[1].trim();
@@ -182,7 +221,35 @@ function parseQuickAdd(raw, projects, todayDS){
     if(p){ projectId=p.id; title=title.slice(0,pm.index); }
   }
   title=title.replace(/\s+/g,' ').trim();
-  return {title,priority,prioSet,tags:[...new Set(tags)],projectId,due};
+  return {title,priority,prioSet,tags:[...new Set(tags)],projectId,due,estimate};
+}
+
+// 오늘 일정과 타임블록 사이에서 현재 시각(nowMin) 기준 남은 빈 틈을 계산한다(순수 함수).
+// events는 오늘(ds) 발생하는 일정 배열을 전달한다.
+function detectCurrentGap(ds, nowMin, events, tasks){
+  const slots=[];
+  for(const ev of (events||[])){
+    if(ev.allDay || ev.start==null) continue;
+    const start=ev.start, end=start+(ev.duration||60);
+    slots.push({start,end,title:ev.title||'일정',kind:'event'});
+  }
+  for(const t of (tasks||[])){
+    if(isDone(t) || !t.block || t.block.date!==ds) continue;
+    const start=t.block.start, end=start+(t.block.duration||60);
+    slots.push({start,end,title:t.title||'타임블록',kind:'block'});
+  }
+  slots.sort((a,b)=>a.start-b.start || a.end-b.end);
+  // 현재 진행 중인 일정/블록 확인
+  const active=slots.filter(s=>s.start<=nowMin && s.end>nowMin);
+  if(active.length){
+    const latest=active.reduce((a,b)=>b.end>a.end?b:a);
+    return {state:'busy', currentTitle:latest.title, until:latest.end, remaining:latest.end-nowMin, minutes:null};
+  }
+  const next=slots.find(s=>s.start>nowMin);
+  if(next){
+    return {state:'gap', minutes:next.start-nowMin, nextTitle:next.title, nextStart:next.start};
+  }
+  return {state:'open', minutes:null};
 }
 
 // 자동 규칙 매칭(순수): 제목에 규칙의 키워드가 부분 문자열로 들어 있으면 그 규칙의 기본값을 얻는다.

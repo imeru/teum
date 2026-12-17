@@ -4259,6 +4259,91 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── Phase 2: 빈 틈 자동 감지·빠른 추가·모달·집중 모드 ─────────────────────────
+{
+  section('Phase 2: 핵심 틈 워크플로');
+  const { window: w, $, $$, getErr } = boot(baseState({
+    tasks: [
+      { id: 't1', title: '십분메일', status: 'next', priority: 2, estimate: 10, due: todayDS, subtasks: [{ id: 's1', title: '첨부 확인', done: false }], tags: [], createdAt: 1, updatedAt: 1 },
+      { id: 't2', title: '마감미정', status: 'next', priority: 3, estimate: 15, due: null, tags: [], createdAt: 2, updatedAt: 1 },
+    ],
+    settings: { focus: 25, short: 5, long: 15, longEvery: 4, autoRules: [{ id: 'r1', kw: '리뷰', estimate: 45, priority: 2, weight: 'focus' }] },
+  }), { lastAuth: { id: 'u1', email: 'test@example.com' } });
+
+  // 1) detectCurrentGap 순수 함수 검증
+  const g1 = w.detectCurrentGap('2026-06-17', 815,
+    [{ title: '종일행사', allDay: true }, { title: '주간회의', start: 840, duration: 60 }],
+    [{ id: 'doneBlk', status: 'done', block: { date: '2026-06-17', start: 820, duration: 10 } }]);
+  ck('다음 일정까지 남은 틈(분)과 제목 정확히 계산', g1.state === 'gap' && g1.minutes === 25 && g1.nextTitle === '주간회의' && g1.nextStart === 840);
+  const g2 = w.detectCurrentGap('2026-06-17', 630, [], [{ id: 'b1', title: '집중작업', status: 'next', block: { date: '2026-06-17', start: 600, duration: 60 } }]);
+  ck('진행 중인 타임블록 감지', g2.state === 'busy' && g2.currentTitle === '집중작업' && g2.remaining === 30);
+  const g3 = w.detectCurrentGap('2026-06-17', 900, [{ title: '종일', allDay: true }], []);
+  ck('예정 일정 없으면 open 반환', g3.state === 'open' && g3.minutes === null);
+
+  // 2) parseQuickAdd 소요시간·자연어 날짜
+  const q1 = w.parseQuickAdd('초안 정리 1.5시간 모레 !2 @연구', [], '2026-06-17'); // 수요일
+  ck('시간 단위(1.5시간)와 모레 파싱', q1.title === '초안 정리' && q1.estimate === 90 && q1.due === '2026-06-19' && q1.priority === 2);
+  const q2 = w.parseQuickAdd('메일 답장 15분 금요일', [], '2026-06-17');
+  ck('분 단위(15분)와 요일(금요일) 파싱', q2.title === '메일 답장' && q2.estimate === 15 && q2.due === '2026-06-19');
+  const q3 = w.parseQuickAdd('세미나 준비 30m 다음주 화', [], '2026-06-17');
+  ck('영문 m 단위와 다음주 요일 파싱', q3.title === '세미나 준비' && q3.estimate === 30 && q3.due === '2026-06-23');
+  const q4 = w.parseQuickAdd('30분할 파일 확인 7/10', [], '2026-06-17');
+  ck('단어 내부 숫자는 건드리지 않고 M/D 날짜 파싱', q4.title === '30분할 파일 확인' && q4.estimate === null && q4.due === '2026-07-10');
+  const q5 = w.parseQuickAdd('잘못된 날짜 2/30', [], '2026-06-17');
+  ck('존재하지 않는 날짜(2/30)는 제목에 유지', q5.title === '잘못된 날짜 2/30' && q5.due === null);
+
+  // 빠른 추가에서 직접 적은 소요시간이 자동 규칙 estimate보다 우선하고 weight는 유지
+  $('#quickInput').value = '논문 리뷰 20분';
+  $('#quickInput').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  const added = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.title === '논문 리뷰');
+  ck('빠른 추가 직접 소요시간(20분)이 자동 규칙(45분)보다 우선하고 에너지 규칙 유지', added?.estimate === 20 && added?.weight === 'focus');
+
+  // 3) 할 일 모달 단계적 노출 + 예상 소요 칩 + estimate → blockdur 기본값
+  $('#newTaskBtn').click();
+  ck('새 할 일 모달은 상세 설정이 기본 접힘 상태', $('#taskMore') && !$('#taskMore').open);
+  $('#f-title').value = '블록연동할일';
+  $('#estChips button[data-est="30"]').click();
+  $('#f-blockdate').value = todayDS;
+  $('#f-blockstart').value = '10:00';
+  $('#taskSaveBtn').click();
+  const blkTask = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.title === '블록연동할일');
+  ck('예상 소요 칩(30분)이 비어있는 타임블록 소요 기본값으로 연동', blkTask?.estimate === 30 && blkTask?.block?.duration === 30);
+  // 상세 필드가 있는 할 일 편집 시 자동 펼침
+  $$('.task-title').find(n => n.textContent.includes('십분메일')).click();
+  ck('체크리스트가 있는 할 일 편집 시 상세 설정 자동 펼침', $('#taskMore').open === true && $('#taskMoreSummary').textContent.includes('체크리스트 1'));
+  $('#taskCancelBtn').click();
+
+  // 4) 지금 이 틈: 오늘 할 일 중복 버튼 숨김 + 틈 시간으로 뽀모도로 시작 + 집중 모드
+  $('.nav[data-view="suggest"]').click();
+  const sgCards = $$('.sg-card');
+  const todayCard = sgCards.find(c => c.textContent.includes('십분메일'));
+  const nonTodayCard = sgCards.find(c => c.textContent.includes('마감미정'));
+  ck('이미 오늘 마감인 추천 카드에서는 중복 오늘 버튼 숨김', !todayCard.querySelector('[data-a="today"]') && !!nonTodayCard.querySelector('[data-a="today"]'));
+  todayCard.querySelector('[data-a="focus"]').click();
+  ck('10분 할 일 추천에서 집중 시작 시 10분 타이머와 집중 모드 활성화',
+    w.__pomo.remaining === 10 * 60 && w.__pomo.running && $('.app').classList.contains('pomo-focus-mode'));
+  // 집중 모드에서 체크리스트 체크 + Esc 집중 화면 나가기 + Space 일시정지
+  $('#pomoActiveTask input[type="checkbox"]').click();
+  ck('뽀모도로 화면에서 활성 할 일 체크리스트 즉시 완료 반영',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 't1').subtasks[0].done === true);
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  ck('Esc로 집중 화면만 조용히 나가고 타이머는 유지', !$('.app').classList.contains('pomo-focus-mode') && w.__pomo.running);
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true }));
+  ck('뽀모도로 화면에서 Space로 일시정지', !w.__pomo.running);
+  // 10분 세션 자연 만료 시 10분으로 기록
+  $('#pomoToggle').click();
+  w.__pomo.endAt = Date.now() - 10;
+  w.__pomoTick();
+  const s10 = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).sessions;
+  ck('10분 틈 집중 완료 시 25분이 아닌 10분으로 기록', s10.length === 1 && s10[0].duration === 10);
+  // 할 일 완료 버튼 동작
+  $('#pomoTask').value = 't1'; $('#pomoTask').dispatchEvent(new w.Event('change'));
+  $('#pomoTaskDone').click();
+  ck('뽀모도로 할 일 완료 버튼으로 할 일 완료 처리',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 't1').status === 'done' && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

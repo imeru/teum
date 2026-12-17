@@ -322,16 +322,14 @@
         <label>제목</label>
         <input id="f-title" placeholder="무엇을 할까요?" />
       </div>
-      <div class="field">
-        <label>메모</label>
-        <textarea id="f-notes" rows="2" placeholder="세부 내용 (선택)"></textarea>
-      </div>
-      <div class="field">
-        <label>체크리스트 <span id="f-checklist-count" class="cl-count"></span></label>
-        <div id="f-checklist"></div>
-        <button type="button" class="btn sm cl-add" id="f-add-sub">＋ 세부 항목 추가</button>
-      </div>
       <div class="row">
+        <div class="field">
+          <label>마감일 / 시간</label>
+          <div class="due-controls">
+            <input id="f-due" type="date" style="flex:1 1 130px;min-width:0" />
+            <input id="f-duetime" type="time" style="flex:0 1 108px;min-width:88px" />
+          </div>
+        </div>
         <div class="field">
           <label>GTD 상태</label>
           <select id="f-status">
@@ -340,31 +338,6 @@
             <option value="waiting">대기 중</option>
             <option value="someday">언젠가</option>
           </select>
-        </div>
-        <div class="field">
-          <label>프로젝트</label>
-          <select id="f-project"><option value="">없음</option></select>
-        </div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label>마감일 / 시간 / 반복</label>
-          <div class="due-controls">
-            <input id="f-due" type="date" style="flex:1 1 130px;min-width:0" />
-            <input id="f-duetime" type="time" style="flex:0 1 108px;min-width:88px" />
-            <select id="f-repeat" style="flex:0 0 auto" title="완료하면 다음 회차가 자동 생성됩니다">
-              <option value="">반복 없음</option>
-              <option value="daily">매일</option>
-              <option value="weekly">매주</option>
-              <option value="monthly">매월</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label>태그 (쉼표 구분)</label>
-          <input id="f-tags" placeholder="@집, @연구, 30분" />
         </div>
       </div>
       <div class="row">
@@ -380,31 +353,70 @@
         <div class="field">
           <label>예상 소요(분)</label>
           <input id="f-estimate" type="number" min="5" step="5" placeholder="예: 30" />
-        </div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label>에너지/집중도 <span class="lbl-hint">(선택)</span></label>
-          <div class="weight-pick" id="weightPick">
-            <button type="button" data-w="light">가벼움</button>
-            <button type="button" data-w="focus">집중</button>
+          <div class="est-chips" id="estChips">
+            <button type="button" data-est="5">5분</button>
+            <button type="button" data-est="15">15분</button>
+            <button type="button" data-est="30">30분</button>
+            <button type="button" data-est="60">60분</button>
           </div>
         </div>
       </div>
-      <div class="row">
-        <div class="field">
-          <label>타임블록 날짜</label>
-          <input id="f-blockdate" type="date" />
+      <details class="task-more" id="taskMore">
+        <summary>상세 설정 <span id="taskMoreSummary" class="lbl-hint"></span></summary>
+        <div class="task-more-body">
+          <div class="field">
+            <label>메모</label>
+            <textarea id="f-notes" rows="2" placeholder="세부 내용 (선택)"></textarea>
+          </div>
+          <div class="field">
+            <label>체크리스트 <span id="f-checklist-count" class="cl-count"></span></label>
+            <div id="f-checklist"></div>
+            <button type="button" class="btn sm cl-add" id="f-add-sub">＋ 세부 항목 추가</button>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label>프로젝트</label>
+              <select id="f-project"><option value="">없음</option></select>
+            </div>
+            <div class="field">
+              <label>반복</label>
+              <select id="f-repeat" title="완료하면 다음 회차가 자동 생성됩니다">
+                <option value="">반복 없음</option>
+                <option value="daily">매일</option>
+                <option value="weekly">매주</option>
+                <option value="monthly">매월</option>
+              </select>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label>태그 (쉼표 구분)</label>
+              <input id="f-tags" placeholder="@집, @연구, 30분" />
+            </div>
+            <div class="field">
+              <label>에너지/집중도 <span class="lbl-hint">(선택)</span></label>
+              <div class="weight-pick" id="weightPick">
+                <button type="button" data-w="light">가벼움</button>
+                <button type="button" data-w="focus">집중</button>
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label>타임블록 날짜</label>
+              <input id="f-blockdate" type="date" />
+            </div>
+            <div class="field">
+              <label>시작 시각</label>
+              <input id="f-blockstart" type="time" />
+            </div>
+            <div class="field">
+              <label>소요(분)</label>
+              <input id="f-blockdur" type="number" min="15" step="15" placeholder="60" />
+            </div>
+          </div>
         </div>
-        <div class="field">
-          <label>시작 시각</label>
-          <input id="f-blockstart" type="time" />
-        </div>
-        <div class="field">
-          <label>소요(분)</label>
-          <input id="f-blockdur" type="number" min="15" step="15" placeholder="60" />
-        </div>
-      </div>
+      </details>
     </div>
     <div class="modal-foot">
       <button class="btn" id="taskDeleteBtn" style="margin-right:auto;color:var(--p1)">삭제</button>
