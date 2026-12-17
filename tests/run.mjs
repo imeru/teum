@@ -4577,6 +4577,137 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── 글꼴 시스템: 기본 글꼴·항목별 글꼴·다이어리 PDF·오프라인 캐시 ─────────────────────────
+{
+  section('글꼴 시스템과 PDF·동기화');
+  const ds = '2026-12-15';
+  const { window: w, $, $$, getErr } = boot(baseState({
+    settings: { focus: 25, short: 5, long: 15, longEvery: 4, contentFont: 'corrupted' },
+    tasks: [
+      { id: 'tf-def', title: '기본글꼴할일', status: 'next', priority: 2, due: todayDS, estimate: 20, block: { date: todayDS, start: 600, duration: 30 }, tags: [], font: 'bad-font', createdAt: 1, updatedAt: 1 },
+      { id: 'tf-soft', title: '부드러운할일', status: 'next', priority: 1, due: ds, estimate: 30, block: { date: ds, start: 660, duration: 60 }, tags: [], font: 'soft', createdAt: 2, updatedAt: 2 },
+    ],
+    events: [
+      { id: 'ef-once', title: '단일발표미팅', freq: 'once', allDay: false, startDate: ds, endDate: ds, start: 840, duration: 60, color: '#4f6da3', font: 'pretendard', updatedAt: 1 },
+    ],
+  }), { planview: 'day' });
+
+  // 1) 순수 함수 및 migrate 정규화, mergeStates 내구성
+  ck('무효 기본 글꼴은 pretendard, 무효 항목 글꼴은 null로 정규화',
+    w.normalizeDefaultFont('unknown') === 'pretendard' &&
+    w.normalizeItemFont('unknown') === null &&
+    w.resolveContentFont(null, 'neat') === 'neat' &&
+    w.resolveContentFont('soft', 'neat') === 'soft');
+  const migrated = JSON.parse(w.localStorage.getItem('flowdo.state.v1') || '{}');
+  ck('초기 부팅 시 루트 기본 글꼴이 pretendard로 복구됨',
+    w.document.documentElement.dataset.contentFont === 'pretendard' && !migrated.font);
+
+  const mergedKeep = w.mergeStates(
+    baseState({ settings: { contentFont: 'neat' }, updatedAt: 10 }),
+    baseState({ settings: {}, updatedAt: 20 })
+  );
+  ck('구버전 기기(contentFont 미정의)가 더 최신이어도 설정된 기본 글꼴을 초기화하지 않음',
+    mergedKeep.settings.contentFont === 'neat');
+  const mergedSwitch = w.mergeStates(
+    baseState({ settings: { contentFont: 'neat' }, updatedAt: 10 }),
+    baseState({ settings: { contentFont: 'pretendard' }, updatedAt: 20 })
+  );
+  ck('양쪽 모두 유효 글꼴이면 최신 변경(기본체 복귀)이 정상 반영됨',
+    mergedSwitch.settings.contentFont === 'pretendard');
+
+  // 2) 설정 글꼴 카드와 동일 문구 미리보기
+  $('.nav[data-view="settings"]').click();
+  const opts = $$('#font-pick-list [data-font-opt]');
+  const samples = opts.map(b => b.querySelector('.font-sample')?.textContent);
+  ck('설정 글꼴 카드에 3종 옵션이 같은 문구로 미리보기 표시됨',
+    opts.length === 3 &&
+    opts.map(b => b.dataset.fontOpt).join(',') === 'pretendard,neat,soft' &&
+    new Set(samples).size === 1 && samples[0].includes('연구실 미팅'));
+  $('[data-font-opt="neat"]').click();
+  ck('반듯한 손글씨 선택 시 루트 속성과 저장 상태에 즉시 반영',
+    w.document.documentElement.dataset.contentFont === 'neat' &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).settings.contentFont === 'neat');
+
+  // 3) 할 일 모달에서 항목별 글꼴 변경 + 전 화면 반영
+  $('.nav[data-view="today"]').click();
+  const defCard = $$('.task').find(c => c.textContent.includes('기본글꼴할일'));
+  ck('항목 글꼴 미지정 할 일은 개별 data-font 없이 루트 기본 글꼴 상속', defCard && !defCard.dataset.font);
+  defCard.querySelector('[data-act="edit"]').click();
+  ck('모달 초기 오픈 시 기본 글꼴 따름 선택 상태', $('#f-font').value === '' && !$('#f-title').dataset.font);
+  $('#f-font').value = 'soft';
+  $('#f-font').dispatchEvent(new w.Event('change'));
+  ck('할 일 모달에서 글꼴 선택 즉시 제목 입력란에 미리보기 반영', $('#f-title').dataset.font === 'soft');
+  $('#taskSaveBtn').click();
+
+  const updatedCard = $$('.task').find(c => c.textContent.includes('기본글꼴할일'));
+  ck('오늘 화면 카드에 항목별 글꼴 data-font 적용', updatedCard?.dataset.font === 'soft');
+  $('.nav[data-view="gtdboard"]').click();
+  ck('GTD 보드 카드에 항목별 글꼴 적용', $$('.gtdb-card').find(c => c.textContent.includes('기본글꼴할일'))?.dataset.font === 'soft');
+  $('.nav[data-view="suggest"]').click();
+  $$('#gapChips button').find(b => b.textContent === '60분')?.click();
+  ck('지금 이 틈 추천 카드에 항목별 글꼴 적용', $$('.sg-card').find(c => c.textContent.includes('기본글꼴할일'))?.dataset.font === 'soft');
+  $('.nav[data-view="plan"]').click();
+  ck('타임박스 일간 블록에 항목별 글꼴 적용', $$('.block-card').find(c => c.textContent.includes('기본글꼴할일'))?.dataset.font === 'soft');
+
+  // 일정 모달 항목별 글꼴 저장 확인
+  $('#addEventOnceBtn').click();
+  $('#ev-title').value = '손글씨세미나';
+  $('#ev-startdate').value = todayDS;
+  $('#ev-onceend').value = todayDS;
+  $('#ev-font').value = 'soft';
+  $('#ev-font').dispatchEvent(new w.Event('change'));
+  ck('일정 모달에서 글꼴 선택 즉시 제목 입력란에 반영', $('#ev-title').dataset.font === 'soft');
+  $('#evSaveBtn').click();
+  ck('타임박스 일정 목록과 캘린더 카드에 일정 글꼴 적용',
+    $$('.event-row').find(r => r.textContent.includes('손글씨세미나'))?.dataset.font === 'soft' &&
+    $$('.event-card').find(c => c.textContent.includes('손글씨세미나'))?.dataset.font === 'soft');
+
+  // 4) 다이어리 화면과 PDF 내보내기에서 기본 글꼴 + 항목별 글꼴 동시 반영
+  $('.nav[data-view="diary"]').click();
+  $('.diary-range').click();
+  $('.date-picker input').value = ds;
+  $('.date-picker input').dispatchEvent(new w.Event('change'));
+  $('[data-mode="day"]').click();
+  $('#diaryNote').value = '다이어리메모본문';
+  $('#diaryNote').dispatchEvent(new w.Event('input'));
+
+  ck('다이어리 일간 블록에 항목별 개별 글꼴(soft / pretendard) 반영',
+    $$('.diary-block').find(b => b.textContent.includes('부드러운할일'))?.dataset.font === 'soft' &&
+    $$('.diary-block').find(b => b.textContent.includes('단일발표미팅'))?.dataset.font === 'pretendard');
+
+  const drawn = [];
+  const ctx = {
+    font: '',
+    measureText: value => ({ width: String(value).length * 9 }),
+    fillText(value) { drawn.push([String(value), this.font]); },
+    fillRect() {}, scale() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, strokeRect() {}
+  };
+  w.HTMLCanvasElement.prototype.getContext = () => ctx;
+  w.HTMLCanvasElement.prototype.toBlob = fn => fn({ type: 'image/jpeg', arrayBuffer: async () => new w.Uint8Array([255, 216, 255, 217]).buffer });
+  w.URL.createObjectURL = () => 'blob:diary-font';
+  w.HTMLAnchorElement.prototype.click = () => {};
+  $('#diaryMore').click();
+  $('#diaryPdf').click();
+  await sleep(0);
+
+  const fontOf = needle => drawn.find(([txt]) => txt.includes(needle))?.[1] || '';
+  ck('PDF 양식 제목은 Pretendard 유지, 메모는 설정 기본 글꼴(Poor Story), 개별 항목은 각 항목 글꼴로 렌더링',
+    fontOf('TEUM').includes('Pretendard Variable') &&
+    fontOf('다이어리메모본문').includes('Poor Story') &&
+    fontOf('부드러운할일').includes('Hi Melody') &&
+    fontOf('단일발표미팅').includes('Pretendard Variable') &&
+    !getErr());
+
+  // 5) 배포본 및 서비스 워커 오프라인 폰트 포함 확인
+  const site = siteFiles();
+  ck('새 손글씨 폰트 2종과 라이선스가 배포본 및 오프라인 캐시에 포함',
+    site.has('vendor/PoorStory.woff2') && site.has('vendor/HiMelody.woff2') &&
+    site.has('vendor/PoorStory-LICENSE.txt') && site.has('vendor/HiMelody-LICENSE.txt') &&
+    site.get('service-worker.js').includes('PoorStory.woff2') &&
+    site.get('service-worker.js').includes('HiMelody.woff2'));
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {

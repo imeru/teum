@@ -35,7 +35,7 @@ function siteFiles(read = file => fs.readFileSync(path.join(__dirname, '..', fil
     `<meta name="application-build" content="${build}" />\n<meta name="application-updated" content="${updatedAt}" />\n</head>`));
   files.set('update.json', JSON.stringify({build, updatedAt}));
   files.set('service-worker.js', worker.replace("'teum-local'", "'" + cache + "'"));
-  for (const file of ['vendor/Pretendard-LICENSE.txt', 'icons/logo-symbol.svg']) files.set(file, read(file));
+  for (const file of ['vendor/Pretendard-LICENSE.txt', 'vendor/PoorStory-LICENSE.txt', 'vendor/HiMelody-LICENSE.txt', 'icons/logo-symbol.svg']) files.set(file, read(file));
   return files;
 }
 

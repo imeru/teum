@@ -2,7 +2,7 @@
 // 배포본에서만 앱 파일의 내용으로 계산한 이름을 넣는다. 제품 버전과 독립적이다.
 const CACHE = 'teum-local';
 const ASSETS = ['./','./index.html','./privacy.html','./app.js','./constants.js','./helpers.js','./logic.js','./supabase.js','./styles.css','./manifest.json',
-  './vendor/quill.js','./vendor/quill.snow.css','./vendor/PretendardVariable.woff2','./vendor/perfect-freehand.js',
+  './vendor/quill.js','./vendor/quill.snow.css','./vendor/PretendardVariable.woff2','./vendor/PoorStory.woff2','./vendor/HiMelody.woff2','./vendor/perfect-freehand.js',
   './icons/icon-192.png','./icons/icon-512.png','./icons/logo-symbol-tight.svg',
   './icons/teum-logo-horizontal.svg'];
 

@@ -422,6 +422,15 @@
               <input id="f-blockdur" type="number" min="15" step="15" placeholder="60" />
             </div>
           </div>
+          <div class="field">
+            <label for="f-font">제목 글꼴 <span class="lbl-hint">(선택)</span></label>
+            <select id="f-font">
+              <option value="">기본 글꼴 (설정 따름)</option>
+              <option value="pretendard">기본체</option>
+              <option value="neat">반듯한 손글씨</option>
+              <option value="soft">부드러운 손글씨</option>
+            </select>
+          </div>
         </div>
       </details>
     </div>
@@ -511,6 +520,14 @@
       <div class="field" id="ev-enddate-field" style="display:none"><label>종료일</label><input id="ev-enddate" type="date" /></div>
       <div class="field" id="ev-count-field" style="display:none"><label>반복 횟수 (시작일로부터)</label><input id="ev-count" type="number" min="1" value="10" /></div>
       <div class="field" id="ev-exholiday-field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none"><input type="checkbox" id="ev-exholiday" style="width:auto" /> 공휴일·휴무일 제외</label></div>
+      <div class="field"><label for="ev-font">제목 글꼴 <span class="lbl-hint">(선택)</span></label>
+        <select id="ev-font">
+          <option value="">기본 글꼴 (설정 따름)</option>
+          <option value="pretendard">기본체</option>
+          <option value="neat">반듯한 손글씨</option>
+          <option value="soft">부드러운 손글씨</option>
+        </select>
+      </div>
       <div class="field"><label>색상</label><div class="prio-pick" id="evColors"></div></div>
       <div class="note" id="ev-note">월 단위는 시작일의 '일(日)'에 반복됩니다. 캘린더·스케줄표에 자동 표시됩니다.</div>
     </div>

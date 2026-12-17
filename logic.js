@@ -1,6 +1,13 @@
 /* 틈(TEUM) 순수 도메인 로직 — 앱 상태를 변경하지 않음(인자·전역 헬퍼만 사용).
    constants.js·helpers.js 이후, app.js보다 먼저 로드. */
 
+// 일정·할 일 제목 글꼴 정규화 및 해석(순수). 항목 글꼴이 null이면 설정 기본 글꼴을 따른다.
+function isValidContentFont(f){ return typeof f==='string' && CONTENT_FONTS.some(x=>x.id===f); }
+function normalizeDefaultFont(f){ return isValidContentFont(f) ? f : 'pretendard'; }
+function normalizeItemFont(f){ return isValidContentFont(f) ? f : null; }
+function resolveContentFont(itemFont, defaultFont){ return isValidContentFont(itemFont) ? itemFont : normalizeDefaultFont(defaultFont); }
+function contentFontSpec(fontId){ return CONTENT_FONTS.find(x=>x.id===fontId) || CONTENT_FONTS[0]; }
+
 // 할 일 정렬: 미완료 우선 → 지남 → 우선순위 → 마감 → 생성순 (완료는 최근 완료순)
 function sortTasks(ts){
   return ts.slice().sort((a,b)=>{
@@ -910,6 +917,12 @@ function mergeStates(local, remote){
   const okL=Array.isArray(lar)&&lar.length>0, okR=Array.isArray(rar)&&rar.length>0;
   if(okL&&!okR) settings.autoRules=lar;
   else if(okR&&!okL) settings.autoRules=rar;
+  // [글꼴 durability] 미지원 구버전 기기(contentFont 미정의/무효)가 설정 기기의 기본 글꼴을 초기화하지 않게 보호.
+  // 양쪽 다 유효값('pretendard'|'neat'|'soft')이면 위 mergeMap의 newer 우선 해소를 그대로 따른다.
+  const lcf=(L.settings||{}).contentFont, rcf=(R.settings||{}).contentFont;
+  if(isValidContentFont(lcf)&&!isValidContentFont(rcf)) settings.contentFont=lcf;
+  else if(isValidContentFont(rcf)&&!isValidContentFont(lcf)) settings.contentFont=rcf;
+  else settings.contentFont=normalizeDefaultFont(settings.contentFont);
   return {
     tasks, sessions, memos, folders,
     projects: byId('projects'),
