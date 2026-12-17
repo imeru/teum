@@ -674,6 +674,122 @@ function normalizeOcrText(raw){
     .trim();
 }
 
+// ---------- Google Calendar 정규화·내보내기·충돌 감지(순수) ----------
+// Google Calendar API v3 이벤트(singleEvents=true 전개 항목 포함)를 틈의 읽기 전용 일정 형식으로 변환한다.
+function normalizeGoogleCalendarEvent(raw, calMeta={}){
+  if(!raw || typeof raw.id!=='string' || !raw.id || raw.status==='cancelled') return null;
+  const calId=String(calMeta.id||raw.calendarId||'primary');
+  const calName=String(calMeta.summary||raw.calendarName||'Google 캘린더');
+  const color=validDiaryColor(calMeta.backgroundColor)?calMeta.backgroundColor:'#4f6da3';
+  const title=String(raw.summary||'(제목 없음)').trim()||'(제목 없음)';
+  let allDay=false, startDate=null, endDate=null, start=null, duration=null;
+  if(typeof raw.start?.date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.start.date)){
+    allDay=true;
+    startDate=raw.start.date;
+    // RFC 5545 / Google Calendar의 종일 종료일(end.date)은 배타적(다음 날)이므로 하루를 뺀다.
+    const rawEnd=typeof raw.end?.date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.end.date) ? raw.end.date : startDate;
+    endDate=rawEnd>startDate ? addDaysDS(rawEnd,-1) : startDate;
+  }else if(typeof raw.start?.dateTime==='string'){
+    const s=new Date(raw.start.dateTime);
+    if(!Number.isFinite(s.getTime())) return null;
+    const e=typeof raw.end?.dateTime==='string' ? new Date(raw.end.dateTime) : new Date(s.getTime()+3600000);
+    const endValid=Number.isFinite(e.getTime()) && e.getTime()>s.getTime() ? e : new Date(s.getTime()+3600000);
+    startDate=todayStr(s);
+    const diffMin=Math.max(10,Math.round((endValid.getTime()-s.getTime())/60000));
+    const endDS=todayStr(endValid);
+    if(endDS>startDate && diffMin>=24*60){
+      allDay=true;
+      endDate=(endValid.getHours()===0&&endValid.getMinutes()===0)?addDaysDS(endDS,-1):endDS;
+    }else{
+      allDay=false;
+      endDate=startDate;
+      start=s.getHours()*60+s.getMinutes();
+      duration=Math.max(10,Math.min(24*60-start,diffMin));
+    }
+  }else{
+    return null;
+  }
+  return {
+    id:'gcal:'+calId+':'+raw.id,
+    googleEventId:raw.id,
+    calendarId:calId,
+    calendarName:calName,
+    external:'google',
+    readOnly:true,
+    recurring:!!raw.recurringEventId,
+    etag:raw.etag||null,
+    remoteUpdated:raw.updated||null,
+    title,
+    freq:'once',
+    allDay,
+    startDate,
+    endDate,
+    start,
+    duration,
+    color
+  };
+}
+
+// 틈의 단일 일정(freq==='once')만 Google Calendar v3 이벤트 리소스로 변환한다.
+// 할 일·타임박스·정기 반복 일정 및 외부에서 읽어온 일정은 내보내기 대상에서 제외(null)한다.
+function toGoogleCalendarResource(ev, timeZone='Asia/Seoul'){
+  if(!ev || ev.freq!=='once' || ev.external==='google' || ev.readOnly || !ev.startDate) return null;
+  const summary=String(ev.title||'').trim();
+  if(!summary) return null;
+  const base={
+    summary,
+    extendedProperties:{private:{teumEventId:String(ev.id||'')}}
+  };
+  if(ev.allDay || ev.start==null){
+    const endIn=ev.endDate&&ev.endDate>=ev.startDate ? ev.endDate : ev.startDate;
+    return {...base, start:{date:ev.startDate}, end:{date:addDaysDS(endIn,1)}};
+  }
+  const dur=Math.max(10,ev.duration||60);
+  const sMin=Math.max(0,Math.min(1439,ev.start));
+  const totalEnd=sMin+dur;
+  const endDate=addDaysDS(ev.startDate,Math.floor(totalEnd/1440));
+  const eMin=totalEnd%1440;
+  const startDT=`${ev.startDate}T${minToHHMM(sMin)}:00`;
+  const endDT=`${endDate}T${minToHHMM(eMin)}:00`;
+  return {
+    ...base,
+    start:{dateTime:startDT,timeZone},
+    end:{dateTime:endDT,timeZone}
+  };
+}
+
+// 로컬 일정과 선택한 구글 캘린더의 읽기 전용 일정을 합치되, 틈이 내보낸 '틈' 전용 캘린더 일정은 중복 표시하지 않는다.
+function mergeVisibleEvents(localEvents, gcalCache, selectedIds){
+  const locals=Array.isArray(localEvents)?localEvents:[];
+  if(!gcalCache || !gcalCache.connected || !Array.isArray(gcalCache.events) || !gcalCache.events.length) return locals;
+  const sel=Array.isArray(selectedIds) ? new Set(selectedIds) : null;
+  const teumCalId=gcalCache.teumCalendarId||'';
+  const exportedIds=new Set();
+  for(const ev of locals){
+    if(ev?.googleSync?.eventId) exportedIds.add(ev.googleSync.eventId);
+  }
+  const ext=[];
+  for(const gEv of gcalCache.events){
+    if(!gEv || !gEv.calendarId) continue;
+    if(teumCalId && gEv.calendarId===teumCalId) continue;
+    if(gEv.googleEventId && exportedIds.has(gEv.googleEventId)) continue;
+    if(sel && !sel.has(gEv.calendarId)) continue;
+    ext.push(gEv);
+  }
+  return locals.concat(ext);
+}
+
+// 구글로 내보낸 일정의 원격 수정·삭제 충돌 여부를 etag/updated 버전으로 판별한다(순수).
+function detectGoogleEventConflict(localSync, remoteItem){
+  if(!localSync || (!localSync.etag && !localSync.remoteUpdated)) return {conflict:false,reason:null};
+  if(!remoteItem || remoteItem.status==='cancelled') return {conflict:true,reason:'deleted_remotely'};
+  if(localSync.etag && remoteItem.etag && localSync.etag!==remoteItem.etag) return {conflict:true,reason:'etag_mismatch'};
+  if(!localSync.etag && localSync.remoteUpdated && remoteItem.updated && localSync.remoteUpdated!==remoteItem.updated){
+    return {conflict:true,reason:'updated_mismatch'};
+  }
+  return {conflict:false,reason:null};
+}
+
 function diaryInkBounds(strokes){
   let left=724,right=0,top=912,bottom=0;
   for(const {points,width} of strokes){
@@ -1144,6 +1260,11 @@ function mergeStates(local, remote){
   if(isValidContentFont(lcf)&&!isValidContentFont(rcf)) settings.contentFont=lcf;
   else if(isValidContentFont(rcf)&&!isValidContentFont(lcf)) settings.contentFont=rcf;
   else settings.contentFont=normalizeDefaultFont(settings.contentFont);
+  // [구글 캘린더 선택 durability] 미설정(null/undefined) 구버전 기기가 선택한 캘린더 목록을 덮지 않게 보호.
+  const lgc=(L.settings||{}).gcalSelectedIds, rgc=(R.settings||{}).gcalSelectedIds;
+  const okGcL=Array.isArray(lgc), okGcR=Array.isArray(rgc);
+  if(okGcL&&!okGcR) settings.gcalSelectedIds=lgc;
+  else if(okGcR&&!okGcL) settings.gcalSelectedIds=rgc;
   return {
     tasks, sessions, memos, folders,
     projects: byId('projects'),

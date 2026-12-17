@@ -529,6 +529,13 @@
         </select>
       </div>
       <div class="field"><label>색상</label><div class="prio-pick" id="evColors"></div></div>
+      <div class="field" id="ev-gcal-field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none">
+          <input type="checkbox" id="ev-gcal-export" style="width:auto" />
+          <span>구글 캘린더(‘틈’ 전용 캘린더)에 내보내기</span>
+        </label>
+        <div class="note" id="ev-gcal-hint" style="margin-top:4px"></div>
+      </div>
       <div class="note" id="ev-note">월 단위는 시작일의 '일(日)'에 반복됩니다. 캘린더·스케줄표에 자동 표시됩니다.</div>
     </div>
     <div class="modal-foot">
@@ -536,6 +543,15 @@
       <button class="btn" id="evCancelBtn">취소</button>
       <button class="btn primary" id="evSaveBtn">저장</button>
     </div>
+  </div>
+</div>
+
+<!-- Google Calendar 안내·충돌·삭제 확인 모달 -->
+<div class="overlay" id="gcalConfirmOverlay" role="dialog" aria-modal="true" aria-labelledby="gcalConfirmTitle">
+  <div class="modal" style="width:min(440px,100%)">
+    <div class="modal-head" id="gcalConfirmTitle">구글 캘린더 확인</div>
+    <div class="modal-body" id="gcalConfirmBody"></div>
+    <div class="modal-foot" id="gcalConfirmFoot"></div>
   </div>
 </div>
 

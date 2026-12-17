@@ -1079,6 +1079,16 @@ pre{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;
 .diary-ink-info-moved{font-size:12.5px;padding:6px 10px;border-radius:8px;background:#fff7e6;border:1px solid #e2be78;color:#87550d}
 .diary-ink-info-acts{display:flex;flex-wrap:wrap;gap:6px}
 
+/* 구글 캘린더 연동 (설정 캘린더 선택 · 읽기 전용 배지 · 내보내기 상태) */
+.gcal-cal-list{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.gcal-cal-row{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--panel-2);font-size:13.5px;cursor:pointer}
+.gcal-cal-row input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.gcal-cal-dot{width:10px;height:10px;border-radius:50%;flex:none}
+.gcal-cal-tag{margin-left:auto;font-size:11px;color:var(--muted)}
+.gcal-badge{display:inline-block;font-size:10px;font-weight:700;padding:1px 5px;border-radius:6px;background:var(--accent-soft);color:var(--accent);vertical-align:middle;margin-right:4px}
+.event-card.gcal-ro,.wk-ev.gcal-ro{border-left-style:dashed}
+.gcal-diff-box{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--panel-2);border:1px solid var(--border);font-size:13px;line-height:1.5}
+
 /* 설정 — 일정·할 일 글꼴 선택 카드 */
 .font-pick-list{display:flex;flex-direction:column;gap:8px}
 .font-pick-opt{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--panel);color:var(--text);text-align:left;transition:.12s}

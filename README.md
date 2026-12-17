@@ -17,7 +17,9 @@ GTD · 타임블로킹 · 뽀모도로 · 캘린더를 결합해, "지금 가진
 - **뽀모도로** — 집중/휴식 타이머(뷰 전환·백그라운드 유지, 작은 창 PiP), 타이머 실행 중 방해 요소를 숨기는 집중 화면, 활성 할 일 체크리스트·완료 버튼, 세션 기록
 - **일일·주간 리뷰** — 완료/남은 일 정리·이월(실행 취소 지원), 다음 날 TOP 3 준비, GTD 주간 점검, 회고 메모 및 다이어리 주간 메모 연동
 - **메모 · 통합 검색** — 폴더·고정·색상·휴지통 지원 노트, 할 일·일정·프로젝트·메모·다이어리 메모·주간 회고 통합 검색 (`/` 또는 `Ctrl/⌘+K`)
-- **다이어리** — 월간·주간·일간 목표·일정·메모와 iPad Apple Pencil 필기·형광펜·지우개·올가미(이동·색 변경·복사·붙여넣기·삭제·확대·회전)·스티커·PDF 저장. 상단 바에서 필기 중에도 날짜 이동·동기화 상태·진행 중인 뽀모도로 확인
+- **다이어리** — 월간·주간·일간 목표·일정·메모와 iPad Apple Pencil 필기·형광펜·지우개·올가미(일정·할 일 등록 및 선택 손글씨 인식·글꼴 전환·시간 변경 배지·이동·색 변경·복사·붙여넣기·삭제·확대·회전)·스티커·PDF 저장. 상단 바에서 필기 중에도 날짜 이동·동기화 상태·진행 중인 뽀모도로 확인
+- **글꼴 시스템** — 설정에서 기본체(Pretendard)·반듯한 손글씨(Poor Story)·부드러운 손글씨(Hi Melody)를 미리보기로 선택해 일정·할 일 제목과 다이어리·PDF에 일괄 적용하고, 개별 일정·할 일마다 다른 글꼴 지정 지원
+- **구글 캘린더 연동** — 로그인 계정과 달라도 되는 구글 계정 하나의 여러 캘린더(학교·개인·반복 수업 포함)를 조회해 타임박스·다이어리·‘지금 이 틈’ 빈 시간 계산에 반영하고, 직접 선택한 단일 일정만 구글의 ‘틈 (TEUM)’ 전용 캘린더로 내보내기(원격 수정 충돌 감지 및 삭제 확인 지원)
 - **정기 일정** — 주/월 반복, 격주·격월, 매월 n번째 요일, 종료일/횟수, 공휴일 제외
 - **클라우드 동기화**는 Google 계정별로 할 일, 일정, 다이어리 목표와 텍스트 메모를 저장합니다. 손글씨와 스티커의 동기화 여부는 각 기기에서 선택합니다.
 - **오프라인 지원** — 서비스워커 캐시로 인터넷 없이도 실행 (최초 로그인은 온라인 필요)
@@ -153,6 +155,35 @@ const DEFAULT_CLOUD = {
 3. **Supabase → Authentication → URL Configuration**: **Site URL**과 **Redirect URLs**에 앱 주소(예: `https://imeru.github.io/teum/`) 등록
 
 앱의 로그인 리디렉션 주소는 `location.origin + location.pathname` 입니다(서브경로 포함). Supabase Redirect URLs에 정확히 일치하는 주소를 넣어야 로그인 후 앱으로 돌아옵니다.
+
+### 4) 선택 기능 백엔드 (손글씨 인식 OCR · 구글 캘린더 연동)
+
+두 기능은 설정되지 않아도 앱의 모든 기본 기능과 직접 입력이 정상 동작하며, 자체 백엔드에서 활성화하려면 Supabase Edge Functions를 배포합니다.
+
+1. **손글씨 인식 (`supabase/functions/ink-ocr`)** — 올가미로 선택한 필기 크롭 PNG만 전송받아 인식합니다.
+   ```bash
+   supabase secrets set GOOGLE_VISION_API_KEY="<Cloud Vision API 키>"
+   supabase functions deploy ink-ocr
+   ```
+2. **구글 캘린더 조회 · ‘틈’ 전용 캘린더 내보내기 (`supabase/functions/google-calendar`)**
+   - Supabase SQL Editor에서 서버 전용 토큰 보관 테이블 생성(클라이언트에는 토큰을 노출하지 않음):
+     ```sql
+     create table if not exists flowdo_google_tokens (
+       user_id uuid primary key references auth.users(id) on delete cascade,
+       google_email text,
+       access_token text,
+       refresh_token text,
+       expires_at bigint,
+       teum_calendar_id text,
+       updated_at timestamptz default now()
+     );
+     alter table flowdo_google_tokens enable row level security;
+     ```
+   - Google Cloud Console에서 **Google Calendar API** 활성화 및 Web OAuth 클라이언트에 앱 주소(`https://<계정>.github.io/<저장소>/`) 리디렉션 URI 등록 후 시크릿 설정 및 배포:
+     ```bash
+     supabase secrets set GOOGLE_CALENDAR_CLIENT_ID="<Client ID>" GOOGLE_CALENDAR_CLIENT_SECRET="<Client Secret>"
+     supabase functions deploy google-calendar
+     ```
 
 ---
 

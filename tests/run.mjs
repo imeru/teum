@@ -4971,6 +4971,233 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── 구글 캘린더 조회 · 단일 일정 내보내기 · 충돌/삭제 확인 ─────────────────────────
+{
+  section('구글 캘린더 다중 캘린더 조회와 전용 캘린더 내보내기·충돌/삭제 확인');
+  const ds = todayDS;
+  const { window: w, $, $$, getErr } = boot(baseState({
+    tasks: [
+      { id: 'gt1', title: '논문초안다듬기', status: 'next', priority: 1, estimate: 25, due: ds, tags: [], createdAt: 1, updatedAt: 1 }
+    ]
+  }), { planview: 'day' });
+
+  // 1) 순수 함수 검증: 종일 배타적 종료일, 단일 일정만 변환, 에코 중복 제거, etag 충돌 감지
+  const allDayNorm = w.normalizeGoogleCalendarEvent(
+    { id: 'gad1', summary: '학회등록기간', start: { date: '2026-12-15' }, end: { date: '2026-12-16' }, etag: '"e1"' },
+    { id: 'univ', summary: '학교 학사', backgroundColor: '#5b9e7e' }
+  );
+  ck('구글 종일 일정의 배타적 종료일(다음 날)을 단일 날짜로 정규화하고 읽기 전용 표시',
+    allDayNorm && allDayNorm.allDay && allDayNorm.startDate === '2026-12-15' && allDayNorm.endDate === '2026-12-15' && allDayNorm.readOnly);
+
+  ck('단일 일정만 Google 리소스로 변환하고 정기 반복 일정·외부 일정은 내보내기 차단',
+    w.toGoogleCalendarResource({ id: 'loc1', title: '연구실회의', freq: 'once', allDay: false, startDate: '2026-12-15', start: 900, duration: 60 })?.summary === '연구실회의' &&
+    w.toGoogleCalendarResource({ id: 'rec1', title: '정기강의', freq: 'weekly', startDate: '2026-12-15', start: 600, duration: 90 }) === null &&
+    w.toGoogleCalendarResource(allDayNorm) === null);
+
+  ck('etag 변경 및 원격 삭제를 충돌로 정확히 판별',
+    !w.detectGoogleEventConflict({ etag: '"v1"' }, { etag: '"v1"', status: 'confirmed' }).conflict &&
+    w.detectGoogleEventConflict({ etag: '"v1"' }, { etag: '"v2"', status: 'confirmed' }).reason === 'etag_mismatch' &&
+    w.detectGoogleEventConflict({ etag: '"v1"' }, { status: 'cancelled' }).reason === 'deleted_remotely');
+
+  const mergedGcalPref = w.mergeStates(
+    baseState({ settings: { gcalSelectedIds: ['primary', 'univ'] }, updatedAt: 10 }),
+    baseState({ settings: {}, updatedAt: 30 })
+  );
+  ck('구버전 기기와 동기화 병합 시 선택한 구글 캘린더 목록(gcalSelectedIds) 보존',
+    JSON.stringify(mergedGcalPref.settings.gcalSelectedIds) === JSON.stringify(['primary', 'univ']));
+
+  // 2) 한 계정의 여러 캘린더 연결 및 선택 조회 → 타임박스·다이어리·빈 틈(detectCurrentGap) 반영
+  const bridgeCalls = [];
+  let remoteExported = null;
+  w.__teumGoogleCalendar = async (payload) => {
+    bridgeCalls.push(payload);
+    if (payload.action === 'auth_url') return { connected: true };
+    if (payload.action === 'sync') {
+      const calendars = [
+        { id: 'personal@gmail.com', summary: '개인 기본', backgroundColor: '#4f6da3', primary: true, appCreated: false },
+        { id: 'school@univ.ac.kr', summary: '학교 반복수업', backgroundColor: '#5b9e7e', primary: false, appCreated: false },
+        { id: 'teum-app-cal', summary: '틈 (TEUM)', backgroundColor: '#8a6ea8', primary: false, appCreated: true },
+      ];
+      const sel = Array.isArray(payload.selectedIds) ? payload.selectedIds : ['personal@gmail.com'];
+      const allRaw = [
+        { id: 'g-pers-1', calendarId: 'personal@gmail.com', summary: '외부치과예약', start: { dateTime: `${ds}T11:00:00` }, end: { dateTime: `${ds}T12:00:00` }, etag: '"gp1"' },
+        { id: 'g-univ-1', calendarId: 'school@univ.ac.kr', summary: '건축환경특론수업', recurringEventId: 'series-1', start: { dateTime: `${ds}T14:00:00` }, end: { dateTime: `${ds}T15:30:00` }, etag: '"gu1"' },
+        { id: 'g-echo-1', calendarId: 'teum-app-cal', summary: '중복표시금지사본', start: { dateTime: `${ds}T16:00:00` }, end: { dateTime: `${ds}T17:00:00` }, etag: '"ge1"' },
+      ];
+      return {
+        connected: true,
+        email: 'researcher@univ.ac.kr',
+        teumCalendarId: 'teum-app-cal',
+        calendars,
+        events: allRaw.filter(e => sel.includes(e.calendarId) || e.calendarId === 'teum-app-cal'),
+      };
+    }
+    if (payload.action === 'upsert_event') {
+      if (!payload.eventId) {
+        remoteExported = {
+          id: 'g-out-101',
+          summary: payload.resource.summary,
+          start: payload.resource.start,
+          end: payload.resource.end,
+          etag: '"etag-v1"',
+          updated: '2026-12-17T07:00:00Z',
+          status: 'confirmed',
+        };
+        return { calendarId: 'teum-app-cal', event: { ...remoteExported } };
+      }
+      if (!payload.force && payload.expectedEtag && remoteExported && payload.expectedEtag !== remoteExported.etag) {
+        return { conflict: true, reason: 'etag_mismatch', remoteEvent: { ...remoteExported } };
+      }
+      remoteExported = {
+        ...remoteExported,
+        summary: payload.resource.summary,
+        start: payload.resource.start,
+        end: payload.resource.end,
+        etag: payload.force ? '"etag-forced"' : '"etag-v2"',
+        updated: '2026-12-17T08:00:00Z',
+      };
+      return { calendarId: 'teum-app-cal', event: { ...remoteExported } };
+    }
+    if (payload.action === 'delete_event') {
+      remoteExported = null;
+      return { deleted: true };
+    }
+    return { connected: false };
+  };
+
+  $('.nav[data-view="settings"]').click();
+  ck('설정 화면이 기존 4개 섹션을 그대로 유지하며 구글 캘린더 카드 포함',
+    $$('.set-sec-title').length === 4 && !!$('#gcalSettingsCard'));
+
+  $('#gcalConnectBtn').click();
+  await sleep(15);
+  $('.nav[data-view="settings"]').click();
+  ck('로그인 계정과 다른 구글 캘린더 계정(researcher@univ.ac.kr) 연결 및 캘린더 목록 표시(전용 틈 캘린더 제외)',
+    $('#gcalSettingsCard')?.textContent.includes('researcher@univ.ac.kr') &&
+    $$('[data-gcal-cal]').length === 2);
+
+  // 학교 반복수업 캘린더까지 체크
+  const schoolChk = $('[data-gcal-cal="school@univ.ac.kr"]');
+  schoolChk.checked = true;
+  schoolChk.dispatchEvent(new w.Event('change'));
+  await sleep(15);
+
+  $('.nav[data-view="plan"]').click();
+  ck('선택한 두 구글 캘린더의 일정(반복 수업 포함)이 타임박스에 표시되고 틈 전용 캘린더 사본은 중복 표시되지 않음',
+    $$('.event-card').some(c => c.textContent.includes('외부치과예약')) &&
+    $$('.event-card').some(c => c.textContent.includes('건축환경특론수업')) &&
+    !$$('.event-card').some(c => c.textContent.includes('중복표시금지사본')));
+
+  // 조회된 외부 구글 일정은 삭제 버튼이 없으며 클릭 시 읽기 전용 안내 모달 오픈
+  const roRow = $$('.event-row').find(r => r.textContent.includes('건축환경특론수업'));
+  ck('외부 구글 일정은 목록에 삭제 버튼이 노출되지 않음', roRow && !roRow.querySelector('button'));
+  roRow.querySelector('.ev-info').click();
+  ck('외부 구글 일정 클릭 시 편집 대신 읽기 전용 안내 모달 표시',
+    $('#gcalConfirmOverlay').classList.contains('show') && $('#gcalConfirmBody').textContent.includes('조회 전용'));
+  $('#gcalConfClose').click();
+
+  // 빈 틈 계산(detectCurrentGap)에 외부 구글 회의·수업이 실제로 반영되는지 확인 (10:30 시점 → 11:00 외부치과예약까지 30분 틈)
+  const visToday = $$('.event-row').length;
+  const gapAt1030 = w.detectCurrentGap(ds, 10 * 60 + 30, [
+    w.normalizeGoogleCalendarEvent({ id: 'g-pers-1', summary: '외부치과예약', start: { dateTime: `${ds}T11:00:00` }, end: { dateTime: `${ds}T12:00:00` } }, { id: 'personal' })
+  ], []);
+  ck('구글 외부 일정이 지금 이 틈 빈 시간 계산(30분 틈)에 정확히 반영됨',
+    visToday >= 2 && gapAt1030.state === 'gap' && gapAt1030.minutes === 30 && gapAt1030.nextTitle === '외부치과예약');
+
+  // 다이어리에도 구글 반복 수업이 표시되고 필기를 지워도 구글 일정은 유지됨
+  $('.nav[data-view="diary"]').click();
+  $('[data-mode="day"]').click();
+  ck('일간 다이어리 시간표에도 구글 반복 수업 표시',
+    $$('.diary-block').some(b => b.textContent.includes('건축환경특론수업')));
+
+  // 3) 정기 일정 내보내기 제한 확인 & 단일 일정 내보내기 + 변경 반영
+  $('.nav[data-view="plan"]').click();
+  $('#addEventBtn').click();
+  ck('정기 반복 일정 모달에서는 첫 출시 범위에 따라 구글 내보내기 체크 비활성화',
+    $('#ev-gcal-export').disabled === true && !$('#ev-gcal-export').checked);
+  $('#evCancelBtn').click();
+
+  $('#addEventOnceBtn').click();
+  $('#ev-title').value = '공동연구발표';
+  $('#ev-startdate').value = ds;
+  $('#ev-onceend').value = ds;
+  $('#ev-start').value = '16:00';
+  $('#ev-dur').value = '60';
+  $('#ev-gcal-export').checked = true;
+  $('#evSaveBtn').click();
+  await sleep(15);
+
+  const savedAfterCreate = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.find(e => e.title === '공동연구발표');
+  ck('선택한 단일 일정이 구글 틈 전용 캘린더로 내보내지고 etag 버전 저장됨',
+    remoteExported?.summary === '공동연구발표' && savedAfterCreate?.googleSync?.etag === '"etag-v1"');
+
+  // 원격 수정이 없을 때 틈에서 변경 → 자동 반영
+  openAndEditExported('16:30');
+  function openAndEditExported(newTime, newTitle) {
+    const row = $$('.event-row').find(r => r.textContent.includes('공동연구') || r.textContent.includes('구글수정'));
+    row.querySelector('.ev-info').click();
+    if (newTitle) $('#ev-title').value = newTitle;
+    if (newTime) $('#ev-start').value = newTime;
+    $('#evSaveBtn').click();
+  }
+  await sleep(15);
+  ck('원격 충돌이 없으면 틈의 시간 변경(16:30)이 구글 틈 캘린더에 반영되고 etag가 갱신됨',
+    remoteExported?.start?.dateTime?.includes('T16:30:00') &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.find(e => e.id === savedAfterCreate.id)?.googleSync?.etag === '"etag-v2"');
+
+  // 4) 구글에서 먼저 수정된 경우(etag 변경) → 덮어쓰기 방지 및 충돌 확인 모달
+  remoteExported = {
+    ...remoteExported,
+    summary: '구글수정발표제목',
+    start: { dateTime: `${ds}T17:00:00` },
+    end: { dateTime: `${ds}T18:00:00` },
+    etag: '"etag-remote-v3"',
+  };
+  openAndEditExported('17:30', '틈로컬수정제목');
+  await sleep(15);
+  ck('구글 측 선행 수정이 있으면 덮어쓰지 않고 충돌 확인 모달을 표시',
+    $('#gcalConfirmOverlay').classList.contains('show') &&
+    remoteExported.summary === '구글수정발표제목' &&
+    $('#gcalConfirmBody').textContent.includes('구글수정발표제목'));
+
+  // 구글 변경 가져오기 선택
+  $('#gcalConfAcceptRemote').click();
+  ck('구글 변경 가져오기 선택 시 구글 최신 제목·시각(17:00)과 etag가 틈에 반영됨',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.find(e => e.id === savedAfterCreate.id)?.title === '구글수정발표제목' &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.find(e => e.id === savedAfterCreate.id)?.start === 17 * 60);
+
+  // 다시 충돌 발생 후 '틈 내용으로 덮어쓰기' 선택
+  remoteExported.etag = '"etag-remote-v4"';
+  openAndEditExported('18:00', '틈최종확정발표');
+  await sleep(15);
+  $('#gcalConfForce').click();
+  await sleep(15);
+  ck('틈 내용으로 덮어쓰기 선택 시 구글 일정도 틈 내용(틈최종확정발표)으로 갱신됨',
+    remoteExported?.summary === '틈최종확정발표' && remoteExported?.etag === '"etag-forced"');
+
+  // 5) 삭제 확인 모달: 틈에서만 삭제 vs 틈과 구글에서 모두 삭제
+  const expRow = $$('.event-row').find(r => r.textContent.includes('틈최종확정발표'));
+  expRow.querySelector('button').click();
+  ck('구글 내보내기 일정을 삭제할 때는 즉시 지우지 않고 삭제 확인 모달 표시',
+    $('#gcalConfirmOverlay').classList.contains('show') &&
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.id === savedAfterCreate.id));
+
+  $('#gcalConfDelLocal').click();
+  ck('틈에서만 삭제 선택 시 로컬 일정은 삭제되되 구글 틈 캘린더 사본은 유지됨',
+    !JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.id === savedAfterCreate.id) &&
+    remoteExported?.summary === '틈최종확정발표');
+
+  // 실행 취소로 복원한 뒤 '틈과 구글에서 모두 삭제' 확인
+  $('.toast-undo').click();
+  $$('.event-row').find(r => r.textContent.includes('틈최종확정발표')).querySelector('button').click();
+  $('#gcalConfDelBoth').click();
+  await sleep(15);
+  ck('틈과 구글에서 모두 삭제 선택 시 로컬과 구글 틈 캘린더 양쪽에서 모두 제거되며 에러 없음',
+    !JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.id === savedAfterCreate.id) &&
+    remoteExported === null && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {
