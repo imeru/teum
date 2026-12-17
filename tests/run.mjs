@@ -4968,6 +4968,57 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   $('#inkRegSave').click();
   ck('오프라인 직접 입력으로도 정상 등록 완료 및 에러 없음',
     JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.title === '오프라인직접등록') && !getErr());
+
+  // 5) 실제 배포 환경(어댑터 스텁 없음) 벡터 획 인식(fetch) 경로와 다중 줄·받침 분리 방지·대안 후보 검증
+  delete w.__teumInkOcr;
+  Object.defineProperty(w.navigator, 'onLine', { value: true, configurable: true });
+  const csp = w.document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '';
+  ck('CSP connect-src에 벡터 필기 인식 엔드포인트 허용됨', csp.includes('https://inputtools.google.com'));
+
+  // 한글 받침(같은 줄 아래쪽 ㅇ)은 한 줄로 유지하고, 아래 줄 필기는 별도 줄 요청으로 분리
+  const topStroke = { id: 'l1a', side: 0, at: 1, width: 2.2, marker: false, linear: true, color: '#173864', points: [[120, 515], [160, 535]] };
+  const batchimStroke = { id: 'l1b', side: 0, at: 2, width: 2.2, marker: false, linear: true, color: '#173864', points: [[132, 540], [148, 548]] };
+  const secondLineStroke = { id: 'l2a', side: 0, at: 3, width: 2.2, marker: false, linear: true, color: '#173864', points: [[120, 588], [210, 594]] };
+  const req1Line = w.prepareInkStrokeRequests([topStroke, batchimStroke], 'ko');
+  const req2Line = w.prepareInkStrokeRequests([topStroke, batchimStroke, secondLineStroke], 'ko');
+  ck('한글 받침은 같은 줄(1건)로 묶고 줄바꿈된 필기는 2건 요청으로 분리하며 상대 좌표만 포함',
+    req1Line?.requests.length === 1 && req2Line?.requests.length === 2 &&
+    !JSON.stringify(req2Line).includes('l1a'));
+
+  const fetchedBodies = [];
+  w.fetch = async (url, opts) => {
+    if (String(url).includes('inputtools.google.com')) {
+      fetchedBodies.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ['SUCCESS', [['req-1', ['3시 학부세미나', '3시학부세미나', '5시 학부세미나'], [], {}]]]
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const key3 = 'flowdo.diary.ink.v1:local:day:2026-12-18';
+  w.localStorage.setItem(key3, JSON.stringify([penA]));
+  $('#diaryBarNext').click();
+  $$('.diary-ink').forEach((layer, i) => { layer.getBoundingClientRect = () => new w.DOMRect(i * 724, 0, 724, 912); });
+  $('button[data-tool="lasso"]').click();
+  [[105, 510], [230, 510], [230, 540], [105, 540], [105, 510]].forEach(([x, y], i) => {
+    const type = i === 0 ? 'down' : i === 4 ? 'up' : 'move';
+    const e = new w.MouseEvent('pointer' + type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    Object.defineProperties(e, { pointerId: { value: 7 }, pointerType: { value: 'pen' } });
+    $$('.diary-ink')[0].dispatchEvent(e);
+  });
+  $('.diary-lasso-register').click();
+  await sleep(20);
+  ck('별도 Edge Function 배포 없이도 기본 벡터 획 인식이 동작해 제목·시각(15:00)과 대안 후보 칩을 채움',
+    fetchedBodies.length === 1 &&
+    $('#ink-reg-title').value === '3시 학부세미나' &&
+    $('#ink-reg-time').value === '15:00' &&
+    $('.ink-ocr-alt')?.textContent === '5시 학부세미나');
+  $('.ink-ocr-alt').click();
+  ck('대안 후보 칩 클릭 시 제목과 시각(17:00)이 즉시 교체됨',
+    $('#ink-reg-title').value === '5시 학부세미나' && $('#ink-reg-time').value === '17:00' && !getErr());
+  $('#inkRegCancel').click();
   w.close();
 }
 

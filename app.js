@@ -4216,24 +4216,52 @@
   }
   if(typeof window!=='undefined') window.__renderInkSelectionPng=renderInkSelectionPng;
 
-  async function requestInkOcr(imagePng,signal){
+  const STROKE_HWR_ENDPOINT='https://inputtools.google.com/request?ime=handwriting&app=mobilesearch&cs=1&oe=UTF-8';
+
+  async function requestInkOcr({strokes,imagePng,signal}){
     if(typeof window!=='undefined' && typeof window.__teumInkOcr==='function'){
-      const out=await window.__teumInkOcr({image:imagePng,languageHints:['ko','en'],signal});
-      return normalizeOcrText(typeof out==='string'?out:(out?.text||''));
+      const out=await window.__teumInkOcr({image:imagePng,strokes,languageHints:['ko','en'],signal});
+      const text=normalizeOcrText(typeof out==='string'?out:(out?.text||''));
+      const alternatives=Array.isArray(out?.alternatives)?out.alternatives.map(normalizeOcrText).filter(Boolean):[];
+      return {text,alternatives};
     }
-    if(!(cloud?.url&&cloud?.key)) throw Error('OCR endpoint unavailable');
-    const session=supa?await sessionOrNull():null;
-    const token=session?.access_token||'';
-    const endpoint=cloud.url.replace(/\/$/,'')+'/functions/v1/ink-ocr';
-    const res=await fetch(endpoint,{
-      method:'POST',
-      headers:Object.assign({'Content-Type':'application/json',apikey:cloud.key},token?{Authorization:'Bearer '+token}:{}),
-      body:JSON.stringify({image:imagePng,languageHints:['ko','en']}),
-      signal
-    });
-    if(!res.ok) throw Error('OCR HTTP '+res.status);
-    const data=await res.json();
-    return normalizeOcrText(data?.text||'');
+    const doFetch=(typeof window!=='undefined'&&typeof window.fetch==='function')?window.fetch.bind(window):fetch;
+    const strokeBody=prepareInkStrokeRequests(strokes,'ko');
+    let strokeErr=null;
+    if(strokeBody){
+      try{
+        const res=await doFetch(STROKE_HWR_ENDPOINT,{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(strokeBody),
+          signal
+        });
+        if(!res.ok) throw Error('HWR HTTP '+res.status);
+        const parsed=parseInkStrokeResponse(await res.json());
+        if(parsed.text || !cloud?.useEdgeOcr) return parsed;
+      }catch(err){
+        if(signal?.aborted) throw err;
+        strokeErr=err;
+      }
+    }
+    // 자체 배포한 Supabase Edge Function(ink-ocr)이 구성된 경우 보조 경로로 시도한다.
+    const fallbackPng=imagePng||((cloud?.useEdgeOcr||strokeErr)?renderInkSelectionPng(strokes)?.png:null);
+    if(fallbackPng && cloud?.url && cloud?.key && (cloud?.useEdgeOcr || strokeErr)){
+      const session=supa?await sessionOrNull():null;
+      const token=session?.access_token||'';
+      const endpoint=cloud.url.replace(/\/$/,'')+'/functions/v1/ink-ocr';
+      const res=await doFetch(endpoint,{
+        method:'POST',
+        headers:Object.assign({'Content-Type':'application/json',apikey:cloud.key},token?{Authorization:'Bearer '+token}:{}),
+        body:JSON.stringify({image:fallbackPng,languageHints:['ko','en']}),
+        signal
+      });
+      if(!res.ok) throw (strokeErr||Error('OCR HTTP '+res.status));
+      const data=await res.json();
+      return {text:normalizeOcrText(data?.text||''),alternatives:[]};
+    }
+    if(strokeErr) throw strokeErr;
+    throw Error('OCR unavailable');
   }
 
   function startInkOcrForPopup({pop,strokes,titleInp,applyTextHints}){
@@ -4247,15 +4275,25 @@
       bar.replaceChildren();
       const span=el(`<span>${esc(msg)}</span>`);
       bar.appendChild(span);
-      const acts=el(`<span style="display:inline-flex;gap:5px;align-items:center;max-width:100%"></span>`);
+      const acts=el(`<span style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center;max-width:100%"></span>`);
       if(opts.suggestion){
         const sb=el(`<button type="button" class="ink-ocr-suggest" title="인식한 제목 채우기">“${esc(opts.suggestion)}” 적용</button>`);
         sb.onclick=()=>{
           titleInp.value=opts.suggestion;
           applyTextHints(opts.suggestion);
-          setBar('인식된 내용을 적용했습니다. 확인 후 등록하세요.',{retry:true});
+          setBar('인식된 내용을 적용했습니다. 확인 후 등록하세요.',{alternatives:opts.alternatives,retry:true});
         };
         acts.appendChild(sb);
+      }
+      if(Array.isArray(opts.alternatives) && opts.alternatives.length){
+        opts.alternatives.forEach(alt=>{
+          const ab=el(`<button type="button" class="ink-ocr-alt" title="다른 인식 후보로 바꾸기">${esc(alt)}</button>`);
+          ab.onclick=()=>{
+            titleInp.value=alt;
+            applyTextHints(alt);
+          };
+          acts.appendChild(ab);
+        });
       }
       if(opts.retry){
         const rb=el(`<button type="button" id="inkOcrRetry">다시 인식</button>`);
@@ -4268,13 +4306,16 @@
     async function run(){
       const seq=++runSeq;
       if(controller){ try{ controller.abort(); }catch(_){} controller=null; }
-      if(navigator.onLine===false || (authUser&&authUser._offline)){
+      if(navigator.onLine===false){
         setBar('오프라인 상태입니다. 제목을 직접 입력해 주세요.',{retry:true});
         return;
       }
-      const rendered=renderInkSelectionPng(strokes);
-      if(!rendered){
-        setBar('선택한 필기를 이미지로 준비하지 못했습니다. 직접 입력해 주세요.');
+      const hasStrokeReq=!!prepareInkStrokeRequests(strokes,'ko');
+      const rendered=(typeof window!=='undefined'&&typeof window.__teumInkOcr==='function') || cloud?.useEdgeOcr
+        ? renderInkSelectionPng(strokes)
+        : null;
+      if(!hasStrokeReq && !rendered){
+        setBar('선택한 필기를 준비하지 못했습니다. 제목을 직접 입력해 주세요.');
         return;
       }
       setBar('선택한 손글씨만 인식하고 있습니다…');
@@ -4282,7 +4323,7 @@
       controller=ac;
       const timer=setTimeout(()=>ac.abort(),10000);
       try{
-        const text=await requestInkOcr(rendered.png,ac.signal);
+        const {text,alternatives}=await requestInkOcr({strokes,imagePng:rendered?.png||null,signal:ac.signal});
         if(seq!==runSeq || !pop.isConnected) return;
         if(!text){
           setBar('글자를 읽지 못했습니다. 직접 입력하거나 다시 시도해 주세요.',{retry:true});
@@ -4291,9 +4332,9 @@
         if(!userTyped && !titleInp.value.trim()){
           titleInp.value=text;
           applyTextHints(text);
-          setBar('손글씨 인식 결과를 채웠습니다. 확인 후 등록하세요.',{retry:true});
+          setBar(alternatives.length?'손글씨를 인식했습니다. 다른 후보:':'손글씨 인식 결과를 채웠습니다. 확인 후 등록하세요.',{alternatives,retry:true});
         }else{
-          setBar('인식 완료:',{suggestion:text,retry:true});
+          setBar('인식 완료:',{suggestion:text,alternatives,retry:true});
         }
       }catch(_){
         if(seq!==runSeq || !pop.isConnected) return;

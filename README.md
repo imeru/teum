@@ -160,7 +160,7 @@ const DEFAULT_CLOUD = {
 
 두 기능은 설정되지 않아도 앱의 모든 기본 기능과 직접 입력이 정상 동작하며, 자체 백엔드에서 활성화하려면 Supabase Edge Functions를 배포합니다.
 
-1. **손글씨 인식 (`supabase/functions/ink-ocr`)** — 올가미로 선택한 필기 크롭 PNG만 전송받아 인식합니다.
+1. **손글씨 인식** — 기본으로 올가미에서 선택한 펜 획의 상대 좌표만 전송하는 온라인 벡터 필기 인식이 별도 서버 설정 없이 즉시 동작합니다. 자체 Cloud Vision 이미지 OCR 서버를 추가로 연결하려면 `supabase/functions/ink-ocr`를 배포할 수 있습니다.
    ```bash
    supabase secrets set GOOGLE_VISION_API_KEY="<Cloud Vision API 키>"
    supabase functions deploy ink-ocr

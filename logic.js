@@ -674,6 +674,131 @@ function normalizeOcrText(raw){
     .trim();
 }
 
+// 선택한 필기 획 좌표를 한글 자모(초성·중성·받침)가 분리되지 않게 줄 단위로 묶는다(순수).
+function splitInkStrokeLines(strokes){
+  if(!Array.isArray(strokes)||!strokes.length) return [];
+  const nonSticker=strokes.filter(s=>s&&!s.emoji&&Array.isArray(s.points)&&s.points.length);
+  if(!nonSticker.length) return [];
+  const penOnly=nonSticker.filter(s=>!s.marker);
+  const chosen=penOnly.length?penOnly:nonSticker;
+  const items=chosen.map(s=>{
+    let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
+    for(const [x,y] of s.points){
+      if(x<l) l=x; if(x>r) r=x;
+      if(y<t) t=y; if(y>b) b=y;
+    }
+    return {s,l,r,t,b};
+  }).sort((a,b)=>a.t-b.t || a.b-b.b);
+  let bands=[];
+  for(const it of items){
+    if(!bands.length){ bands.push({t:it.t,b:it.b,items:[it]}); continue; }
+    const prev=bands[bands.length-1];
+    const prevH=Math.max(6,prev.b-prev.t), itH=Math.max(4,it.b-it.t), gap=it.t-prev.b;
+    const xOverlap=prev.items.some(p=>Math.min(it.r,p.r)-Math.max(it.l,p.l)>=-4);
+    if(gap<=0 || gap<=Math.min(prevH,itH)*0.45 || (xOverlap && gap<=prevH*0.38 && (it.b-prev.t)<=prevH*1.65)){
+      prev.b=Math.max(prev.b,it.b);
+      prev.items.push(it);
+    }else{
+      bands.push({t:it.t,b:it.b,items:[it]});
+    }
+  }
+  if(bands.length>1){
+    const maxH=Math.max(...bands.map(b=>b.b-b.t));
+    const merged=[bands[0]];
+    for(let i=1;i<bands.length;i++){
+      const b=bands[i], prev=merged[merged.length-1];
+      const bh=b.b-b.t, ph=prev.b-prev.t, gap=b.t-prev.b;
+      if((bh<maxH*0.45||ph<maxH*0.45) && gap<maxH*0.5){
+        prev.b=Math.max(prev.b,b.b);
+        prev.items.push(...b.items);
+      }else merged.push(b);
+    }
+    bands=merged;
+  }
+  while(bands.length>6){
+    let best=0, minGap=Infinity;
+    for(let i=0;i<bands.length-1;i++){
+      const g=bands[i+1].t-bands[i].b;
+      if(g<minGap){ minGap=g; best=i; }
+    }
+    bands[best].b=Math.max(bands[best].b,bands[best+1].b);
+    bands[best].items.push(...bands[best+1].items);
+    bands.splice(best+1,1);
+  }
+  return bands.map(b=>b.items.map(x=>x.s).sort(diaryInkOrder));
+}
+
+// 선택한 필기 획만 상대 좌표([xs, ys])로 정규화해 온라인 벡터 필기 인식 요청 본문을 만든다(순수).
+// 지면 날짜·계정 정보·선택 밖 필기·스티커·메모는 일절 포함하지 않는다.
+function prepareInkStrokeRequests(strokes, language='ko'){
+  const lines=splitInkStrokeLines(strokes);
+  if(!lines.length) return null;
+  const requests=lines.map(lineStrokes=>{
+    const box=diaryInkBounds(lineStrokes);
+    const margin=14;
+    const rawW=Math.max(16,box.right-box.left), rawH=Math.max(12,box.bottom-box.top);
+    const scale=Math.min(6,Math.max(1,96/rawH));
+    const areaW=Math.max(64,Math.round((rawW+margin*2)*scale));
+    const areaH=Math.max(48,Math.round((rawH+margin*2)*scale));
+    const norm=v=>Math.round(v*10)/10;
+    const ink=lineStrokes.map(s=>{
+      const pts=s.points;
+      const xs=[], ys=[];
+      for(let i=0;i<pts.length;i++){
+        const nx=norm((pts[i][0]-box.left+margin)*scale);
+        const ny=norm((pts[i][1]-box.top+margin)*scale);
+        if(i>0 && i<pts.length-1){
+          const dx=nx-xs[xs.length-1], dy=ny-ys[ys.length-1];
+          if(dx*dx+dy*dy<0.36) continue;
+        }
+        xs.push(nx); ys.push(ny);
+      }
+      return [xs,ys];
+    });
+    return {
+      writing_guide:{writing_area_width:areaW,writing_area_height:areaH},
+      ink,
+      language
+    };
+  });
+  return {options:'enable_pre_space',requests};
+}
+
+// 온라인 벡터 필기 인식 응답(['SUCCESS', [[id, ['후보1', '후보2', ...]], ...]])에서 대표 문구와 대안 후보를 추출한다(순수).
+function parseInkStrokeResponse(payload){
+  if(!Array.isArray(payload) || payload[0]!=='SUCCESS' || !Array.isArray(payload[1])) return {text:'',alternatives:[]};
+  const lineCands=payload[1]
+    .map(entry=>Array.isArray(entry?.[1])?entry[1].map(normalizeOcrText).filter(Boolean):[])
+    .filter(cs=>cs.length>0);
+  if(!lineCands.length) return {text:'',alternatives:[]};
+  const primary=normalizeOcrText(lineCands.map(cs=>cs[0]).join(' '));
+  if(!primary) return {text:'',alternatives:[]};
+  const compact=s=>s.replace(/\s+/g,'');
+  const seen=new Set([compact(primary)]);
+  const alternatives=[];
+  if(lineCands.length===1){
+    for(const c of lineCands[0].slice(1)){
+      const k=compact(c);
+      if(!k || seen.has(k)) continue;
+      seen.add(k);
+      alternatives.push(c);
+      if(alternatives.length>=2) break;
+    }
+  }else{
+    for(let i=0;i<lineCands.length && alternatives.length<2;i++){
+      for(const alt of lineCands[i].slice(1)){
+        const combined=normalizeOcrText(lineCands.map((cs,idx)=>idx===i?alt:cs[0]).join(' '));
+        const k=compact(combined);
+        if(!k || seen.has(k)) continue;
+        seen.add(k);
+        alternatives.push(combined);
+        break;
+      }
+    }
+  }
+  return {text:primary,alternatives};
+}
+
 // ---------- Google Calendar 정규화·내보내기·충돌 감지(순수) ----------
 // Google Calendar API v3 이벤트(singleEvents=true 전개 항목 포함)를 틈의 읽기 전용 일정 형식으로 변환한다.
 function normalizeGoogleCalendarEvent(raw, calMeta={}){
