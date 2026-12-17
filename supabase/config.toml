@@ -1,0 +1,5 @@
+[functions.google-calendar]
+verify_jwt = false
+
+[functions.ink-ocr]
+verify_jwt = false

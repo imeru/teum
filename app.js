@@ -276,6 +276,30 @@
     </div>`);
     showGcalModal('구글 캘린더 일정',body,[{id:'gcalConfClose',label:'닫기',cls:'primary'}]);
   }
+  function formatGcalError(err,fallback){
+    const code=err?.data?.code||'';
+    if(code==='DB_TABLE_MISSING') return 'Supabase에 flowdo_google_tokens 테이블이 아직 생성되지 않았습니다(README SQL 참조).';
+    if(code==='CALENDAR_API_DISABLED') return 'Google Cloud Console에서 Google Calendar API를 사용 설정(Enable)해 주세요.';
+    if(code==='SECRET_MISSING' || err?.status===503) return '서버에 구글 캘린더 OAuth 시크릿이 아직 설정되지 않았습니다(README 참조).';
+    if(err?.status===404) return 'Supabase에 google-calendar Edge Function이 아직 배포되지 않았습니다.';
+    if(err?.data?.reauthRequired || err?.status===401) return '구글 캘린더 인증이 만료되었거나 해제되었습니다. 다시 연결해 주세요.';
+    return fallback;
+  }
+  function saveGcalOAuthState(st){
+    try{ sessionStorage.setItem('flowdo.gcalOAuthState',st); }catch(_){}
+    try{ localStorage.setItem('flowdo.gcalOAuthState',JSON.stringify({state:st,at:Date.now()})); }catch(_){}
+  }
+  function readGcalOAuthState(){
+    try{
+      const raw=JSON.parse(localStorage.getItem('flowdo.gcalOAuthState')||'null');
+      if(raw && typeof raw.state==='string' && Date.now()-(Number(raw.at)||0)<15*60*1000) return raw.state;
+    }catch(_){}
+    try{ return sessionStorage.getItem('flowdo.gcalOAuthState')||''; }catch(_){ return ''; }
+  }
+  function clearGcalOAuthState(){
+    try{ sessionStorage.removeItem('flowdo.gcalOAuthState'); }catch(_){}
+    try{ localStorage.removeItem('flowdo.gcalOAuthState'); }catch(_){}
+  }
   async function callGoogleCalendarBridge(payload){
     if(typeof window!=='undefined' && typeof window.__teumGoogleCalendar==='function'){
       return await window.__teumGoogleCalendar(payload);
@@ -284,8 +308,9 @@
     const session=supa?await sessionOrNull():null;
     const token=session?.access_token||'';
     if(!token) throw Error('AUTH_REQUIRED');
+    const doFetch=(typeof window!=='undefined'&&typeof window.fetch==='function')?window.fetch.bind(window):fetch;
     const endpoint=cloud.url.replace(/\/$/,'')+'/functions/v1/google-calendar';
-    const res=await fetch(endpoint,{
+    const res=await doFetch(endpoint,{
       method:'POST',
       headers:{'Content-Type':'application/json',apikey:cloud.key,Authorization:'Bearer '+token},
       body:JSON.stringify(payload)
@@ -337,9 +362,11 @@
       }
       render();
     }catch(err){
-      gcalStatusMsg=err?.status===503
-        ?'서버에 구글 캘린더 연동 시크릿이 아직 설정되지 않았습니다(README 참조).'
-        :'구글 캘린더를 불러오지 못했습니다. 연결 상태를 확인해 주세요.';
+      if(err?.data?.reauthRequired){
+        gcalCache=emptyGcalCache();
+        saveGcalCache();
+      }
+      gcalStatusMsg=formatGcalError(err,'구글 캘린더를 불러오지 못했습니다. 연결 상태를 확인해 주세요.');
       if(showToast) toast(gcalStatusMsg);
       if(currentView==='settings') renderSettings();
     }finally{
@@ -474,19 +501,34 @@
   async function handleGoogleCalOAuthReturn(){
     try{
       const url=new URL(location.href);
-      const code=url.searchParams.get('gcal_code');
-      if(!code) return;
-      const retState=url.searchParams.get('gcal_state')||'';
-      const savedState=sessionStorage.getItem('flowdo.gcalOAuthState')||'';
-      sessionStorage.removeItem('flowdo.gcalOAuthState');
-      url.searchParams.delete('gcal_code'); url.searchParams.delete('gcal_state'); url.searchParams.delete('scope');
+      const savedState=readGcalOAuthState();
+      const hasLegacyCode=url.searchParams.has('gcal_code');
+      const retState=url.searchParams.get('gcal_state')||url.searchParams.get('state')||'';
+      const isGcalReturn=hasLegacyCode || retState.startsWith('teum_gcal_') || (!!savedState && !!retState && retState===savedState);
+      if(!isGcalReturn) return;
+      const oauthErr=url.searchParams.get('error')||'';
+      const code=url.searchParams.get('gcal_code')||url.searchParams.get('code')||'';
+      ['gcal_code','gcal_state','code','state','scope','authuser','prompt','hd','error'].forEach(k=>url.searchParams.delete(k));
       history.replaceState(null,'',url.pathname+url.search+url.hash);
-      if(savedState && retState!==savedState){ toast('구글 캘린더 연결 상태 검증에 실패했습니다. 다시 시도해 주세요.'); return; }
+      clearGcalOAuthState();
+      if(oauthErr){
+        gcalStatusMsg=oauthErr==='access_denied'?'구글 캘린더 권한 연결이 취소되었습니다.':('구글 인증 오류: '+oauthErr);
+        setView('settings');
+        toast(gcalStatusMsg);
+        return;
+      }
+      if(!code) return;
+      if(hasLegacyCode ? (savedState && retState!==savedState) : (!savedState || retState!==savedState)){
+        toast('구글 캘린더 연결 상태 검증에 실패했습니다. 다시 시도해 주세요.');
+        return;
+      }
       await callGoogleCalendarBridge({action:'exchange_code',code,redirectUri:location.origin+location.pathname});
       await syncGoogleCalendars(true);
       setView('settings');
-    }catch(_){
-      toast('구글 캘린더 연결을 완료하지 못했습니다.');
+    }catch(err){
+      gcalStatusMsg=formatGcalError(err,'구글 캘린더 연결을 완료하지 못했습니다. 리디렉션 URI와 시크릿 설정을 확인해 주세요.');
+      setView('settings');
+      toast(gcalStatusMsg);
     }
   }
 
@@ -6433,19 +6475,19 @@
           toast('온라인 상태에서 구글 캘린더 계정을 연결해 주세요.'); return;
         }
         try{
-          const st=uid();
-          try{ sessionStorage.setItem('flowdo.gcalOAuthState',st); }catch(_){}
+          const st='teum_gcal_'+uid();
+          saveGcalOAuthState(st);
           const res=await callGoogleCalendarBridge({action:'auth_url',redirectUri:location.origin+location.pathname,state:st});
           if(res?.connected){
+            clearGcalOAuthState();
             await syncGoogleCalendars(true);
             return;
           }
           if(res?.url){ location.assign(res.url); return; }
           throw Error('NO_AUTH_URL');
         }catch(err){
-          gcalStatusMsg=err?.status===503
-            ?'서버에 구글 캘린더 OAuth 설정이 아직 구성되지 않았습니다(README 참조).'
-            :'구글 캘린더 연결을 시작하지 못했습니다. 로그인과 네트워크 상태를 확인해 주세요.';
+          clearGcalOAuthState();
+          gcalStatusMsg=formatGcalError(err,'구글 캘린더 연결을 시작하지 못했습니다. 로그인과 네트워크 상태를 확인해 주세요.');
           renderSettings();
         }
       };

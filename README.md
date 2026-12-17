@@ -166,7 +166,7 @@ const DEFAULT_CLOUD = {
    supabase functions deploy ink-ocr
    ```
 2. **구글 캘린더 조회 · ‘틈’ 전용 캘린더 내보내기 (`supabase/functions/google-calendar`)**
-   - Supabase SQL Editor에서 서버 전용 토큰 보관 테이블 생성(클라이언트에는 토큰을 노출하지 않음):
+   - Supabase SQL Editor에서 서버 전용 토큰 보관 테이블 생성(RLS 활성화 후 정책 미부여 → 클라이언트 직접 조회 차단, Edge Function 서버 키만 접근):
      ```sql
      create table if not exists flowdo_google_tokens (
        user_id uuid primary key references auth.users(id) on delete cascade,
@@ -179,10 +179,11 @@ const DEFAULT_CLOUD = {
      );
      alter table flowdo_google_tokens enable row level security;
      ```
-   - Google Cloud Console에서 **Google Calendar API** 활성화 및 Web OAuth 클라이언트에 앱 주소(`https://<계정>.github.io/<저장소>/`) 리디렉션 URI 등록 후 시크릿 설정 및 배포:
+   - Google Cloud Console에서 **Google Calendar API** 활성화 및 기존 Google 로그인용 Web OAuth 클라이언트의 **승인된 리디렉션 URI**에 앱 주소(`https://<계정>.github.io/<저장소>/`, 예: `https://imeru.github.io/teum/`)를 추가한 뒤 시크릿 설정 및 배포:
      ```bash
-     supabase secrets set GOOGLE_CALENDAR_CLIENT_ID="<Client ID>" GOOGLE_CALENDAR_CLIENT_SECRET="<Client Secret>"
-     supabase functions deploy google-calendar
+     npx supabase login
+     npx supabase secrets set --project-ref <프로젝트ID> GOOGLE_CALENDAR_CLIENT_ID="<Client ID>" GOOGLE_CALENDAR_CLIENT_SECRET="<Client Secret>"
+     npx supabase functions deploy google-calendar --project-ref <프로젝트ID> --no-verify-jwt
      ```
 
 ---

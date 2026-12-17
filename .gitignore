@@ -14,3 +14,4 @@ _site/
 .idea/
 .vscode/
 .gjc/
+supabase/.temp/

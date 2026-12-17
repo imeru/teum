@@ -21,8 +21,9 @@ const plusDays = n => fmt(new Date(today.getFullYear(), today.getMonth(), today.
 
 // 앱 부팅 헬퍼. opts.notify=true면 Notification/serviceWorker 스텁 주입(발송 기록).
 function boot(state, opts = {}) {
-  const dom = new JSDOM(opts.html || HTML, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://imeru.github.io/teum/' });
+  const dom = new JSDOM(opts.html || HTML, { runScripts: 'outside-only', pretendToBeVisual: true, url: opts.url || 'https://imeru.github.io/teum/' });
   const { window } = dom;
+  if (opts.beforeBoot) opts.beforeBoot(window);
   if(opts.ipad) Object.defineProperties(window.navigator,{
     userAgent:{value:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15'},
     maxTouchPoints:{value:5}
@@ -5247,6 +5248,70 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     !JSON.parse(w.localStorage.getItem('flowdo.state.v1')).events.some(e => e.id === savedAfterCreate.id) &&
     remoteExported === null && !getErr());
   w.close();
+
+  // 6) 실제 Google OAuth 표준 리디렉션(?code=...&state=teum_gcal_...) 처리 + iPad PWA localStorage 상태 복원 + CSRF 차단 검증
+  const edgePayloads = [];
+  const fakeSupa = {
+    createClient: () => ({
+      auth: {
+        getSession: () => Promise.resolve({ data: { session: { access_token: 'jwt-tok', user: { id: 'u1', email: 'login@gmail.com' } } } }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      },
+      channel: () => ({ on() { return this; }, subscribe() { return this; } }),
+      removeChannel: () => {},
+      from: () => ({
+        select: () => ({
+          eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }),
+          like: () => Promise.resolve({ data: [], error: null }),
+        }),
+        upsert: () => ({ select: () => ({ maybeSingle: () => Promise.resolve({ data: { updated_at: new Date().toISOString() }, error: null }) }) }),
+      }),
+    }),
+  };
+  const { window: w2, $: $2, getErr: getErr2 } = boot(baseState(), {
+    url: 'https://imeru.github.io/teum/?code=4%2F0A_oauth_ok&state=teum_gcal_ipad1&scope=openid+email',
+    supabase: fakeSupa,
+    beforeBoot: (win) => {
+      // iPad 홈 화면 PWA에서 sessionStorage가 비워져도 localStorage의 15분 내 상태로 검증 통과
+      win.localStorage.setItem('flowdo.privacyConsent', JSON.stringify({ v: '2026-12-15', at: new Date().toISOString() }));
+      win.localStorage.setItem('flowdo.gcalOAuthState', JSON.stringify({ state: 'teum_gcal_ipad1', at: Date.now() }));
+      win.fetch = async (url, init) => {
+        if (String(url).includes('/functions/v1/google-calendar')) {
+          const body = JSON.parse(init.body);
+          edgePayloads.push(body);
+          if (body.action === 'exchange_code') return { ok: true, status: 200, json: async () => ({ connected: true, email: 'prof@univ.ac.kr' }) };
+          if (body.action === 'sync') return { ok: true, status: 200, json: async () => ({ connected: true, email: 'prof@univ.ac.kr', calendars: [], events: [] }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      };
+    },
+  });
+  await sleep(30);
+  ck('실제 Google OAuth(?code=&state=teum_gcal_...) 복귀 시 Edge Function으로 코드 교환·동기화 후 URL 쿼리 제거',
+    edgePayloads.some(p => p.action === 'exchange_code' && p.code === '4/0A_oauth_ok' && p.redirectUri === 'https://imeru.github.io/teum/') &&
+    edgePayloads.some(p => p.action === 'sync') &&
+    w2.location.search === '' &&
+    $2('#gcalSettingsCard')?.textContent.includes('prof@univ.ac.kr') &&
+    !getErr2());
+  w2.close();
+
+  const forgedCalls = [];
+  const { window: w3 } = boot(baseState(), {
+    url: 'https://imeru.github.io/teum/?code=4%2F0A_forged&state=teum_gcal_wrong',
+    supabase: fakeSupa,
+    beforeBoot: (win) => {
+      win.localStorage.setItem('flowdo.privacyConsent', JSON.stringify({ v: '2026-12-15', at: new Date().toISOString() }));
+      win.localStorage.setItem('flowdo.gcalOAuthState', JSON.stringify({ state: 'teum_gcal_expected', at: Date.now() }));
+      win.fetch = async (url, init) => {
+        if (String(url).includes('/functions/v1/google-calendar')) forgedCalls.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ connected: false }) };
+      };
+    },
+  });
+  await sleep(25);
+  ck('OAuth state 불일치 시 코드 교환(exchange_code)을 차단해 CSRF 방지',
+    !forgedCalls.some(p => p.action === 'exchange_code') && w3.location.search === '');
+  w3.close();
 }
 
 // ───────────────────────── 결과 ─────────────────────────
