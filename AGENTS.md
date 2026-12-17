@@ -39,7 +39,7 @@
 ## 완료의 정의 (모든 코드 변경은 이 체크를 통과해야 끝난 것)
 1. `node --check app.js logic.js helpers.js constants.js service-worker.js` 통과.
 2. `npm test` 전부 통과(수백 개, 실행 결과의 N/N passed가 기준). **새 동작에는 테스트를 추가**하고, 기존 테스트를 약화시키지 않는다.
-3. **일반 배포에서 앱 버전이나 캐시 번호를 수동으로 올리지 않는다.** 앱 버전은 `package.json`의 `version`을 기준으로 정식 릴리스 때만 변경한다. 새 정적 파일은 `service-worker.js`의 `ASSETS`에 추가한다. `npm run pages`가 배포본에 앱 버전과 파일 내용 기반의 캐시 이름을 넣는다. 캐시 이름을 제품 버전으로 안내하지 않는다.
+3. **배포할 때마다 변경 특성에 맞춰 `package.json`의 `version`(SemVer `MAJOR.MINOR.PATCH`)을 함께 올린다.** 호환성이 깨지는 대규모 개편은 `major`(X.0.0), 하위 호환 새 기능 추가(`feat:`)는 `minor`(1.X.0), 버그 수정·동작 보완·리팩터링·스타일 개선(`fix:`, `refactor:`, `style:` 등)은 `patch`(1.X.Y)로 올린다(앱 배포본에 영향 없는 문서·테스트 단독 수정은 유지 가능). 서비스 워커 `CACHE` 이름은 수동으로 건드리지 않는다 — 새 정적 파일만 `service-worker.js`의 `ASSETS`에 추가하면 `npm run pages`가 배포본에 앱 버전과 파일 내용 해시 기반의 캐시 이름을 자동 주입한다. 캐시 이름을 제품 버전으로 안내하지 않는다.
 4. 커밋 접두사 `feat: fix: refactor: docs: test: style: chore:` + 본문에 무엇을·왜. push 후 **GitHub Actions CI가 green인 것까지 확인**해야 완료다(`gh run list`).
 5. 테스트는 결정적이어야 한다: 시각·시간대 의존 금지(CI는 UTC, 로컬은 KST에서 모두 통과), `Date.now()` 기반 기본값이 끼어드는 UI는 상태를 명시해 고정한다.
 

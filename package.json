@@ -1,6 +1,6 @@
 {
   "name": "teum",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "틈(TEUM) — 의도적 시간관리 PWA",
   "private": true,
   "type": "module",
