@@ -4344,6 +4344,106 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   w.close();
 }
 
+// ───────────────────────── Phase 3: 모바일 탭바·터치 타임박스/GTD·검색·리뷰 ─────────────────────────
+{
+  section('Phase 3: 모바일·터치·검색·리뷰');
+  const ws = w_startOfWeek();
+  function w_startOfWeek() {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    d.setDate(d.getDate() - d.getDay());
+    return fmt(d);
+  }
+  const { window: w, $, $$, getErr } = boot(baseState({
+    projects: [{ id: 'p1', name: '알파프로젝트', color: '#4f6da3', updatedAt: 1 }],
+    tasks: [
+      { id: 'in1', title: '수집항목', status: 'inbox', priority: 3, estimate: 15, weight: 'light', tags: [], createdAt: 1, updatedAt: 1 },
+      { id: 'nx1', title: '배치대상', status: 'next', priority: 2, estimate: 20, projectId: 'p1', due: todayDS, tags: [], createdAt: 2, updatedAt: 1 },
+      { id: 'blk1', title: '블록겹침할일', status: 'next', priority: 2, due: null, block: { date: todayDS, start: 600, duration: 60 }, tags: [], createdAt: 3, updatedAt: 1 },
+    ],
+    events: [{ id: 'ev1', title: '겹침회의', freq: 'once', allDay: false, start: 600, duration: 60, startDate: todayDS, endDate: todayDS, updatedAt: 1 }],
+    diaryNotes: [{ id: 'dn:' + ws, text: '주간 다이어리 메모 키워드', updatedAt: 1 }],
+    weekNotes: { [ws]: '주간 회고 핵심 키워드' },
+  }), { lastAuth: { id: 'u1', email: 'test@example.com' } });
+
+  // 1) 모바일 하단 탭바
+  $('#mobileBar [data-mview="suggest"]').click();
+  ck('모바일 하단 탭바로 지금 이 틈 이동 및 활성 표시', $('#viewTitle').textContent === '지금 이 틈' &&
+    $('#mobileBar [data-mview="suggest"]').classList.contains('active'));
+  $('#mobileMenuBtn').click();
+  ck('모바일 하단 메뉴 버튼으로 사이드바 열기', $('#sidebar').classList.contains('open'));
+  $('#backdrop').click();
+
+  // 2) 타임박스 터치 TOP 3 선택 + 빈 시간대 탭 배치 + 원탭 뽀모도로 + 주간 겹침 레인
+  $('#mobileBar [data-mview="plan"]').click();
+  $('#tbMobiSeg [data-pane="list"]').click();
+  ck('모바일 타임박스 세그먼트로 할 일·목표 전환', $('.tb').classList.contains('mobi-list'));
+  $$('.top3-slot')[0].click();
+  ck('빈 TOP 3 슬롯 탭 시 선택 팝업 열림', !!$('.teum-pop') && $('.teum-pop').textContent.includes('배치대상'));
+  $$('.teum-pop button').find(b => b.textContent.includes('배치대상')).click();
+  ck('TOP 3 팝업 선택으로 즉시 배치', $$('.top3-slot')[0].textContent.includes('배치대상'));
+  // 빈 시간대 탭 배치
+  const calGrid = $('#calGrid');
+  calGrid.getBoundingClientRect = () => new w.DOMRect(0, 0, 500, 960);
+  calGrid.dispatchEvent(new w.MouseEvent('click', { bubbles: true, clientX: 120, clientY: 180 }));
+  ck('일간 빈 시간대 탭 시 배치 팝업 열림', !!$('.teum-pop') && $('.teum-pop').textContent.includes('배치대상'));
+  $$('.teum-pop button').find(b => b.textContent.includes('배치대상')).click();
+  ck('빈 시간대 팝업에서 할 일 즉시 타임블록 배치', !!JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'nx1').block);
+  // 주간 뷰 겹침 레인 확인
+  $('.seg button[data-v="week"]').click();
+  ck('주간 뷰에서 겹치는 일정과 블록이 나란히 레인 분리',
+    $('.wk-ev')?.dataset.lanes === '2' &&
+    $$('.wk-blk').find(b => b.textContent.includes('블록겹침할일'))?.dataset.lanes === '2');
+  // 일간 블록 원탭 뽀모도로
+  $('.seg button[data-v="day"]').click();
+  $('.block-card .bc-pomo').click();
+  ck('타임박스 블록에서 원탭으로 뽀모도로 시작', $('#viewTitle').textContent === '뽀모도로' && w.__pomo.running);
+  $('#pomoToggle').click();
+
+  // 3) GTD 보드 터치 이동·완료·메타 칩
+  $('.nav[data-view="gtdboard"]').click();
+  const inCard = $$('.gtdb-card').find(c => c.textContent.includes('수집항목'));
+  ck('GTD 카드에 예상 소요·에너지 칩과 완료·이동 버튼 표시',
+    inCard.textContent.includes('15분') && inCard.textContent.includes('가벼움') && !!inCard.querySelector('.gc-check') && !!inCard.querySelector('.gc-move'));
+  inCard.querySelector('.gc-move').click();
+  $$('.teum-pop button').find(b => b.textContent.includes('대기중')).click();
+  ck('GTD 이동 메뉴로 드래그 없이 열 이동', JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'in1').status === 'waiting');
+  $$('.gtdb-card').find(c => c.textContent.includes('수집항목')).querySelector('.gc-check').click();
+  ck('GTD 카드 체크박스로 원탭 완료', JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'in1').status === 'done');
+
+  // 4) 통합 검색 확장 (프로젝트명, 일정, 다이어리 메모, 주간 회고, 지우기 버튼)
+  $('.nav[data-view="search"]').click();
+  const sType = q => { $('#searchInput').value = q; $('#searchInput').dispatchEvent(new w.Event('input', { bubbles: true })); };
+  sType('알파프로젝트');
+  ck('통합 검색에서 프로젝트 이름으로 연결된 할 일 검색', $('#searchResults').textContent.includes('배치대상'));
+  sType('겹침회의');
+  ck('통합 검색에서 일정 검색', $('#searchResults').textContent.includes('겹침회의'));
+  sType('키워드');
+  ck('통합 검색에서 다이어리 메모와 주간 회고 검색',
+    $('#searchResults').textContent.includes('다이어리 메모') && $('#searchResults').textContent.includes('주간 회고'));
+  $('#searchClear').click();
+  ck('검색 지우기 버튼으로 검색어 초기화', $('#searchInput').value === '' && $('#searchClear').hidden);
+
+  // 5) 일일 리뷰 (당일 타임블록 포함, 이월 시 블록 정리 + 실행 취소, 내일 TOP 3) & 주간 리뷰 (GTD 점검 + 다이어리 주간 메모)
+  $('.nav[data-view="review"]').click();
+  ck('일일 리뷰 남은 일에 마감 없는 당일 타임블록 할 일 포함', $('#rvLeft').textContent.includes('블록겹침할일'));
+  const blkRow = $$('#rvLeft .rv-item').find(r => r.textContent.includes('블록겹침할일'));
+  blkRow.querySelector('[data-a="tomorrow"]').click();
+  const afterRoll = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'blk1');
+  ck('일일 리뷰 이월 시 마감일 이동과 함께 이전 타임블록 정리', afterRoll.due === w.addDaysDS(todayDS, 1) && afterRoll.block === null);
+  $('.toast-undo').click();
+  const afterUndo = JSON.parse(w.localStorage.getItem('flowdo.state.v1')).tasks.find(t => t.id === 'blk1');
+  ck('이월 실행 취소로 원래 마감일과 타임블록 모두 복원', afterUndo.due === null && afterUndo.block?.start === 600);
+  $$('#rvTomorrow .top3-slot')[0].click();
+  $$('.teum-pop button').find(b => b.textContent.includes('배치대상')).click();
+  ck('일일 리뷰에서 다음 날 TOP 3 바로 지정',
+    JSON.parse(w.localStorage.getItem('flowdo.state.v1')).top3[w.addDaysDS(todayDS, 1)]?.[0] === 'nx1');
+
+  $('.nav[data-view="weekreview"]').click();
+  ck('주간 리뷰에 GTD 점검 요약과 다이어리 주간 메모 표시',
+    !!$('#wrGtd') && $('#wrNoteSec').textContent.includes('주간 다이어리 메모 키워드') && !getErr());
+  w.close();
+}
+
 // ───────────────────────── 결과 ─────────────────────────
 let ok = 0, fail = 0, lastSec = '';
 for (const [sec, name, pass] of results) {
