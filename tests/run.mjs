@@ -2092,7 +2092,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const original=paths()[0];
   $('[data-tool=eraser]').click();
   ck('두 지우개 모드와 필기 한 번에 지우기 표시',$('#diaryClearLabel').textContent==='필기 한 번에 지우기' &&
-    $$('.diary-eraser button').map(b=>b.textContent).join('/')==='완료/획 지우기/일부 지우기/왼쪽 페이지/오른쪽 페이지/전체');
+    $$('.diary-eraser button').map(b=>b.textContent).join('/')==='완료/획 지우기/일부 지우기/주간 일정/목표와 메모/전체');
   const panel=$('.diary-eraser');
   for(const mode of ['part','stroke','part']){
     panel.querySelector('[data-erase='+mode+']').click();
@@ -2143,8 +2143,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const before=paths();
   tool('eraser'); $('[data-erase=part]').click(); $('.diary-tool-done').click(); tool('eraser');
   ck('지우개를 다시 열면 일부 지우기가 선택됨',$('.diary-erase-modes [aria-pressed=true]').dataset.erase==='part');
-  w.confirm=()=>false;
+  let allPrompt;
+  w.confirm=msg=>{ allPrompt=msg; return false; };
   clear('all').click();
+  ck('전체 지우기는 현재 두 영역을 명시',allPrompt.startsWith('현재 보기의 두 영역에서'));
   ck('취소 시 양쪽 필기와 취소 기록 유지',paths()===before && saved().length===3 && $('[data-tool=undo]').disabled);
   w.confirm=()=>true;
   clear('all').click();
@@ -2160,13 +2162,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('다시 실행 시 필기만 삭제',!paths() && saved().length===1);
   tool('undo');
   ck('도구 모음에서도 한 번에 복원',paths()===before);
-  for(const [side,name] of ['왼쪽','오른쪽'].entries()){
+  for(const [side,name] of ['시간표','목표, 할 일, 메모'].entries()){
     const other=1-side, keep=[pen,marker][other];
     tool('eraser');
     let prompt;
     w.confirm=msg=>{ prompt=msg; return false; };
     clear(side).click();
-    ck(name+'만 확인하고 취소하면 양쪽 필기 유지',prompt.startsWith(name+' 페이지') && paths()===before);
+    ck(name+'만 확인하고 취소하면 양쪽 필기 유지',clear(side).textContent===name && prompt.startsWith(name+' 영역') && paths()===before);
     w.confirm=()=>true;
     clear(side).click();
     ck(name+'만 지우면 반대쪽 획과 스티커 유지',saved().length===2 && saved().some(item=>item.id===keep.id) &&
@@ -2185,6 +2187,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('이전 알림으로 다른 날짜의 필기가 바뀌지 않음',$$('.diary-ink path').length===1 && !$('.toast-undo'));
   $('#diaryPrev').click();
   ck('다시 연 날짜에는 스티커만 남음',!paths() && $('.diary-ink text').textContent===star.emoji && !getErr());
+  tool('select'); $('[data-mode=month]').click(); tool('eraser');
+  ck('월간 지우기 범위는 달력과 목표 및 메모',clear(0).textContent==='월간 달력' && clear(1).textContent==='목표와 메모');
   w.close();
 }
 

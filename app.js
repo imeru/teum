@@ -1208,7 +1208,7 @@
         </div>
       </header>
       <div class="diary-scroll"><div class="diary-spread">
-        <section class="diary-sheet diary-left" aria-label="${period.name} 일정">
+        <section class="diary-sheet diary-left" aria-label="${diaryMode==='month'?'월간 달력':diaryMode==='week'?'주간 일정':'시간표'}">
           <div class="diary-paper"><div class="diary-content">
           <div class="diary-head">
             <button id="diaryPrev" aria-label="이전 ${period.unit}">${svgIco('back')}</button>
@@ -1218,7 +1218,7 @@
           <div class="diary-days"></div>
           </div></div>
         </section>
-        <section class="diary-sheet diary-right" aria-label="목표와 메모">
+        <section class="diary-sheet diary-right" aria-label="${diaryMode==='day'?'목표, 할 일, 메모':'목표와 메모'}">
           <div class="diary-paper"><div class="diary-content">
           <div class="diary-goals"><h2>${period.goal} 목표</h2><div class="diary-list"></div>
             <button class="diary-add">${svgIco('plus')} 목표 추가</button>
@@ -2326,7 +2326,7 @@
       <p>iPad의 기본 설정은 ‘펜 전용’입니다. 펜을 떼고 한 손가락으로 지면을 옮기세요. ‘손가락으로도 필기’를 선택하면 한 손가락으로 쓰거나 지울 수 있습니다. 두 방식 모두 두 손가락으로 지면을 확대하거나 옮길 수 있습니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
       <p>‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 방식을 고르고 슬라이더로 크기를 조절한 뒤 ‘완료’를 누르세요.</p>
-      <p>‘필기 한 번에 지우기’에서 왼쪽 페이지(일정), 오른쪽 페이지(목표와 메모), 전체 중 하나를 고르세요. 선택한 범위의 펜과 형광펜 자국만 지웁니다. 같은 화면에서 ‘실행 취소’를 한 번 누르면 복원됩니다.</p>
+      <p>‘필기 한 번에 지우기’에서 지울 영역을 고르세요. ‘전체’는 현재 다이어리의 두 영역에 쓴 펜과 형광펜 자국만 지웁니다. 같은 화면에서 ‘실행 취소’를 한 번 누르면 복원됩니다.</p>
       <p>필기하거나 지울 때는 글자 선택과 메모 입력이 잠깁니다. 선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
       <p>다이어리 메뉴의 PDF 저장을 누르면 양쪽 지면을 함께 저장합니다. 필기와 스티커를 다른 기기와 공유하려면 각 기기의 ‘필기 동기화 설정’에서 자동 동기화를 켜세요.</p>`,'diary-menu diary-help');
@@ -2739,7 +2739,8 @@
           ${palmOption()}
           <div class="diary-clear" role="group" aria-labelledby="diaryClearLabel">
             <span id="diaryClearLabel">필기 한 번에 지우기</span>
-            <button data-clear-ink="0">왼쪽 페이지</button><button data-clear-ink="1">오른쪽 페이지</button><button data-clear-ink="all">전체</button>
+            ${sheets.map((sheet,i)=>`<button data-clear-ink="${i}">${esc(sheet.getAttribute('aria-label'))}</button>`).join('')}
+            <button data-clear-ink="all">전체</button>
           </div>`,'diary-palette diary-eraser');
         setTool(t);
         const slider=popup.querySelector('[data-eraser-size]');
@@ -2760,12 +2761,12 @@
         };
         popup.querySelectorAll('[data-clear-ink]').forEach(btn=>btn.onclick=()=>{
           if(!current()||diaryGesture||!popup.isConnected) return;
-          const side=btn.dataset.clearInk, target=side==='all'?'양쪽 페이지':btn.textContent;
+          const side=btn.dataset.clearInk, target=side==='all'?'현재 보기의 두 영역':btn.textContent+' 영역';
           const batch=[];
           for(const [id,before] of page.items){
             if(before.points && (side==='all'||before.side===+side)) batch.push({id,before,after:null});
           }
-          if(!batch.length||!confirm(target+'의 펜과 형광펜 자국을 모두 지울까요?\n스티커와 입력한 메모는 그대로 남습니다.')) return;
+          if(!batch.length||!confirm(target+'에서 펜과 형광펜 자국을 모두 지울까요?\n스티커와 입력한 메모는 그대로 남습니다.')) return;
           popup.remove();
           deleteInk(batch,target+'의 필기를 지웠습니다.');
         });
