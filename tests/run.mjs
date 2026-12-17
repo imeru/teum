@@ -2104,7 +2104,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('완료하면 일부 지우기 상태로 창만 닫힘',!$('.diary-popup') && $('.diary').dataset.tool==='eraser' && !w.syncBusy());
   pointer('down',300,150); pointer('up',300,150);
   const split=paths();
-  ck('기본 손가락 필기가 꺼져 있어도 가운데만 지움',split.length===2 && split[0].startsWith('M100,150L28') && split[1].startsWith('M31') && split[1].endsWith('L500,150'));
+  ck('손가락 일부 지우기로 가운데만 지움',split.length===2 && split[0].startsWith('M100,150L28') && split[1].startsWith('M31') && split[1].endsWith('L500,150'));
   $('[data-tool=undo]').click();
   ck('일부 지우기 취소 한 번에 원본 복구',paths().length===1 && paths()[0]===original);
   $('[data-tool=redo]').click();
@@ -2687,7 +2687,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   $('button[data-tool=pen]').click();
   $('button[data-tool=pen]').click(); // 두 번째 클릭으로 펜 설정 열기
-  const finger = $('.diary-palette input[type=checkbox]');
+  const finger = $('.diary-palette [data-finger]');
   if (!finger.checked) finger.click();
   ck('손가락 필기 활성화', finger.checked);
   const layers = $$('.diary-ink');
@@ -2966,27 +2966,50 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const saved=()=>JSON.parse(w.localStorage.getItem('flowdo.diary.ink.v1:local:'+w.startOfWeekDS(todayDS))||'[]');
   let now=1000;
   w.performance.now=()=>now;
-  const send=(kind,id,type,x,target=layer,width=6)=>{
-    const e=new w.MouseEvent(type==='click'?type:'pointer'+type,{bubbles:true,cancelable:true,detail:1,clientX:x,clientY:200});
-    Object.defineProperties(e,{pointerType:{value:kind},pointerId:{value:id},width:{value:width},height:{value:6}});
+  const send=(kind,id,type,x,target=layer,width=6,height=6,y=200)=>{
+    const e=new w.MouseEvent(type==='click'?type:'pointer'+type,{bubbles:true,cancelable:true,detail:1,clientX:x,clientY:y});
+    Object.defineProperties(e,{pointerType:{value:kind},pointerId:{value:id},width:{value:width},height:{value:height}});
     return target.dispatchEvent(e);
   };
   const touch=(...args)=>send('touch',...args);
   const pen=(type,x)=>send('pen',22,type,x);
-  const pinch=()=>{
-    touch(1,'down',100);touch(2,'down',200);touch(2,'move',300);
+  const pinch=(width=6)=>{
+    touch(1,'down',100,layer,width,width);touch(2,'down',200,layer,width,width);touch(2,'move',300);
     touch(1,'up',100);touch(2,'up',300);
   };
   const scale=()=>$('.diary-zoom-reset').textContent;
+  const view=$('.diary-scroll');
   $('button[data-tool=pen]').click();$('[data-tool=color]').click();
   ck('데스크톱으로 표시되는 iPad에서도 기본 펜 전용 모드',$('[data-pen-only]').checked && book.classList.contains('pen-only'));
-  pinch();
-  ck('펜보다 먼저 닿은 작은 두 접촉도 지면 확대 차단',scale()==='100%'&&!book.classList.contains('zooming'));
+  ck('필기 방식은 두 항목 중 하나만 선택',book.querySelectorAll('.diary-palm input[type=radio]').length===2 &&
+    book.querySelectorAll('.diary-palm :checked').length===1 && !$('[data-finger]').checked);
+  pinch(70);
+  ck('펜보다 먼저 닿은 넓은 두 접촉은 확대 차단',scale()==='100%'&&!book.classList.contains('zooming'));
+  touch(1,'down',100);touch(2,'down',200);touch(2,'move',300);
   touch(4,'down',40,select);
-  pen('down',100);touch(5,'down',100);pen('move',300);touch(5,'up',150);pen('up',500);
+  pen('down',100);touch(5,'down',100);pen('move',300);pen('up',500);
+  touch(1,'up',100);touch(2,'up',300);touch(5,'move',50);touch(5,'up',50);
+  ck('두 접촉 직후 펜이 닿으면 확대 복원, 펜을 떼도 남은 접촉 무시',scale()==='100%' &&
+    view.scrollLeft===0 && saved().length===1 && !w.syncBusy());
+  pinch(46);
+  ck('펜을 떼자마자 도구 전환 없이 두 손가락 확대',scale()==='200%' && saved().length===1 && book.dataset.tool==='pen');
+  const left=view.scrollLeft,top=view.scrollTop;
+  touch(1,'down',200);touch(1,'move',197);
+  ck('한 손가락의 작은 흔들림 무시',view.scrollLeft===left);
+  touch(1,'move',160,layer,46,42,170);
+  ck('펜 전용 한 손가락 가로와 세로 이동',view.scrollLeft===left+40 && view.scrollTop===top+30);
+  touch(2,'down',260,layer,6,6,170);touch(2,'move',210,layer,6,6,170);
+  ck('이동 중 두 번째 손가락을 더해 축소',scale()==='100%');
+  touch(2,'move',260,layer,6,6,170);touch(2,'up',260);
+  const before=view.scrollLeft;
+  touch(1,'move',130,layer,6,6,170);touch(1,'up',130);
+  ck('축소와 확대 뒤 남은 손가락으로 이동하고 종료',scale()==='200%' && view.scrollLeft===before+30 && saved().length===1 && !w.syncBusy());
+  touch(3,'down',250);touch(3,'move',190);now+=300;touch(3,'move',150,layer,80,70);touch(3,'up',150);
+  ck('뒤늦게 손바닥으로 판정한 이동은 원래 위치로 복원',view.scrollLeft===before+30 && scale()==='200%' && !w.syncBusy());
+  $('.diary-zoom-reset').click();
   now+=1000;
   touch(4,'up',40,select);touch(4,'click',40,select);
-  pinch();
+  pinch(70);
   ck('손바닥이 도구에 먼저 닿고 뒤늦게 떨어져도 전환과 확대 방지',book.dataset.tool==='pen' && scale()==='100%' && saved().length===1);
   touch(6,'down',40,select,45);touch(6,'up',40,select);touch(6,'click',40,select);
   ck('넓은 접촉으로 도구를 바꾸지 않음',book.dataset.tool==='pen');
@@ -2995,12 +3018,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ck('의도적인 도구 전환 후 선택 모드에서 두 손가락 확대 가능',book.dataset.tool==='select' && scale()==='200%');
   $('.diary-zoom-reset').click();
   $('button[data-tool=marker]').click();pinch();
-  ck('형광펜도 펜 전용 모드 유지',scale()==='100%' && saved().length===1);
+  ck('형광펜도 펜 전용 모드에서 필기 없이 확대',scale()==='200%' && saved().length===1);
+  $('.diary-zoom-reset').click();
   $('button[data-tool=eraser]').click();
   ck('지우개 설정에서도 펜 전용 선택 가능',$('.diary-eraser [data-pen-only]').checked);
   $('.diary-eraser [data-erase=stroke]').click();
-  touch(8,'down',300);touch(8,'up',300);pinch();
+  touch(8,'down',300);touch(8,'up',300);pinch(70);
   ck('손바닥으로 필기가 지워지거나 지면이 확대되지 않음',saved().length===1 && scale()==='100%');
+  pinch();
+  ck('지우개에서도 두 손가락으로 지면만 확대',saved().length===1 && scale()==='200%');
+  $('.diary-zoom-reset').click();
   pen('down',300);pen('up',300);
   ck('펜 지우개는 정상 동작',saved().length===0);
   $('button[data-tool=pen]').click();$('[data-tool=color]').click();
@@ -3009,8 +3036,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     w.localStorage.getItem('flowdo.diary.penOnly')==='0');
   touch(9,'down',250);touch(9,'move',310,layer,46);touch(9,'up',360);
   ck('필기 중 접촉 면적이 커지면 터치 획 폐기',saved().length===0 && !w.syncBusy());
+  touch(9,'down',250);touch(9,'up',300,layer,70,70);
+  ck('손을 뗄 때에만 넓게 감지된 접촉도 저장하지 않음',saved().length===0 && !w.syncBusy());
   touch(10,'down',120);touch(10,'up',300);
   ck('작은 손가락 접촉은 설정대로 필기',saved().length===1);
+  pen('down',180);pen('up',240);
+  touch(11,'down',120,layer,46,42);touch(11,'move',150,layer,52,46);touch(11,'up',300);
+  ck('펜을 뗀 직후 40px를 넘는 둥근 접촉도 획으로 저장',saved().length===3 && saved()[2].points.length===3);
+  pinch();
+  ck('손가락 필기 중 두 손가락 확대 시 첫 손가락 획 취소',saved().length===3 && scale()==='200%' && !w.syncBusy());
+  const restored=boot(baseState(),{lastview:'diary',ipad:true,penSettings:{penOnly:w.localStorage.getItem('flowdo.diary.penOnly')}});
+  restored.$('button[data-tool=eraser]').click();
+  ck('다시 실행해도 지우개와 펜이 같은 손가락 필기 설정 사용',restored.$('[data-finger]').checked && !restored.$('[data-pen-only]').checked);
+  restored.window.close();
   $('[data-tool=color]').click();$('[data-pen-only]').click();
   ck('펜 전용 재선택 시 손가락 필기 해제',!$('[data-finger]').checked && w.localStorage.getItem('flowdo.diary.penOnly')==='1');
   ck('펜 전용 런타임 오류 없음',!getErr());
@@ -3050,7 +3088,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const popup=$('.diary-popup small');
   ck('필기 설정과 다이어리 밖의 글자 선택 유지',allowed(popup,'selectstart') && selectText(popup)===popup.textContent &&
     selectText($('#viewTitle'))===$('#viewTitle').textContent);
-  $('[data-pen-only]').click();
+  $('[data-finger]').click();
   tool('marker');
   ck('펜 전용을 꺼도 형광펜 사용 중에는 문자 선택 차단',!$('.diary').classList.contains('pen-only') && !allowed(note,'selectstart'));
   tool('eraser');
@@ -3197,6 +3235,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     event('pointermove',7,660,press);
     verify('선택 도구에는 펜 이동 복구와 탭 차단 미적용',!contact('start',33,660,'stylus',false) &&
       !contact('end',33,664,'stylus',false) && !w.syncBusy() && saved().length===count+50);
+    $('button[data-tool=pen]').click();$('button[data-tool=color]').click();$('[data-finger]').click();
+    event('pointerdown',8,410,{pointerType:'touch'});
+    contact('start',35,420);contact('end',35,423);
+    event('pointerup',8,440,{pointerType:'touch'});
+    event('pointerdown',7,450);event('pointercancel',7,0,{pressure:0});
+    verify('손가락 필기 모드에서도 먼저 닿은 손을 취소하고 펜 획과 점만 복구',saved().length===count+52 &&
+      saved().at(-2).points[0][0]===420 && saved().at(-1).points[0][0]===450 && !w.syncBusy());
     w.close();
   }
 }
@@ -3265,7 +3310,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // ───────────────────────── 주간 다이어리 필기 회귀 ─────────────────────────
 {
   section('주간 다이어리 필기');
-  const { window:w, getErr } = boot(baseState({ weeklyGoals:[], diaryNotes:[] }), { lastview:'diary' });
+  const { window:w, getErr } = boot(baseState({ weeklyGoals:[], diaryNotes:[] }), { lastview:'diary',penSettings:{penOnly:'1'} });
   // jsdom의 레이아웃과 PointerEvent를 고정해 실제 포인터 핸들러를 호출한다.
   const rect={left:10,top:20,width:724,height:912,right:734,bottom:932};
   [...w.document.querySelectorAll('.diary-ink')].forEach((layer,i)=>{ layer.getBoundingClientRect=()=>({...rect,left:10+724*i,right:734+724*i}); });
@@ -3286,7 +3331,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   w.document.querySelector('[data-tool=pen]').click();
   ptr(layers[0],'pointerdown',80,100,'touch',21); ptr(layers[0],'pointerup',80,100,'touch',21);
-  ck('기본 설정에서 터치 필기 입력 무시',ink().length===0 && w.document.querySelector('[data-tool=undo]').disabled);
+  ck('저장한 펜 전용 설정에서 터치 필기 입력 무시',ink().length===0 && w.document.querySelector('[data-tool=undo]').disabled);
   ptr(layers[0],'pointerdown',80,100,'pen',22);
   ck('필기 제스처 중 syncBusy 활성',w.syncBusy()===true);
   ptr(layers[0],'pointermove',130,145,'pen',22); ptr(layers[0],'pointerup',130,145,'pen',22);

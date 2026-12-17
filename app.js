@@ -1124,7 +1124,7 @@
   }
   const palmSetting=localStorage.getItem('flowdo.diary.penOnly');
   const tabletPen=/ipad/i.test(navigator.userAgent)||(/macintosh/i.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
-  const diaryPen={tool:'select',pen:penColor('pen','#173864'),marker:penColor('marker','#f8d439'),finger:false,erase:'stroke',
+  const diaryPen={tool:'select',pen:penColor('pen','#173864'),marker:penColor('marker','#f8d439'),erase:'stroke',
     eraserSize:penSetting('eraserSize',20,6,60),
     width:penSetting('penWidth',2.5,1,10),markerWidth:penSetting('markerWidth',17.5,4,32),
     penOnly:palmSetting===null?tabletPen:palmSetting==='1',
@@ -1302,7 +1302,7 @@
     const q=s=>book.querySelector(s), view=q('.diary-scroll'), spread=q('.diary-spread');
     const minus=q('.diary-zoom-out'), plus=q('.diary-zoom-in'), reset=q('.diary-zoom-reset');
     const fingers=new Map();
-    let scale=1, start=null, palmUntil=0;
+    let scale=1, start=null, palmUntil=0, penInterrupted=false;
     // 지면의 글자 배치는 유지하고 SVG는 확대된 크기에서 직접 그린다.
     function zoom(value,left,top){
       scale=Math.min(3,Math.max(1,value));
@@ -1330,21 +1330,32 @@
       return {
         move(pair){
           // 펜을 쥔 손이 닿을 때 생기는 작은 흔들림은 확대 동작으로 보지 않는다.
-          if(!moving && diaryPen.tool!=='select' && Math.abs(pair.distance-p.distance)<6 &&
+          if(!moving && diaryPen.tool!=='select' && (!p.distance||Math.abs(pair.distance-p.distance)<6) &&
             Math.hypot(pair.x-p.x,pair.y-p.y)<6) return;
+          if(!moving && isWriting()) q('.diary-popup')?.remove();
           moving=true;
+          if(!p.distance){
+            view.scrollLeft=left+p.x-pair.x;
+            view.scrollTop=top+p.y-pair.y;
+            return;
+          }
           const next=Math.min(3,Math.max(1,initial*pair.distance/p.distance));
           zoom(next,x*next-pair.x+rect.left,y*next-pair.y+rect.top);
         },
-        interrupt(){
-          if(moving && performance.now()-began<220) zoom(initial,left,top);
+        interrupt(palm){
+          if(moving && (palm||performance.now()-began<220)) zoom(initial,left,top);
         }
       };
     }
-    const penBusy=()=>diaryGesture?.kind==='pen'||performance.now()<palmUntil;
-    const broad=e=>e.width>=40||e.height>=40;
-    function resetFingers(){
-      start?.interrupt?.();
+    const penBusy=guard=>diaryGesture?.kind==='pen'||((guard||penInterrupted)&&performance.now()<palmUntil);
+    const panOnly=()=>diaryPen.penOnly && (isInkTool()||diaryPen.tool==='eraser');
+    function startPan(){
+      const [x,y]=fingers.values().next().value;
+      start=zoomPage({x,y});
+      book.classList.add('zooming');
+    }
+    function resetFingers(palm=false){
+      start?.interrupt?.(palm);
       start?.finish?.(false);
       start=null;
       fingers.clear();
@@ -1358,7 +1369,8 @@
       for(const touch of held.values()) touch.ignore=true;
       resetFingers();
     }
-    function penEnd(){
+    function penEnd(done){
+      penInterrupted=!done;
       palmUntil=performance.now()+(diaryPen.penOnly?360:240);
     }
     function reject(e){
@@ -1379,7 +1391,7 @@
       }
       blocked.delete(target);
       if(!isWriting()||e.pointerType!=='touch') return;
-      const touch={target,ignore:(diaryPen.penOnly&&penBusy())||broad(e)};
+      const touch={target,ignore:penBusy(diaryPen.penOnly)||diaryPalm(e)};
       held.set(e.pointerId,touch);
       if(touch.ignore) reject(e);
     },true);
@@ -1387,7 +1399,7 @@
       if(e.pointerType!=='touch') return;
       const touch=held.get(e.pointerId);
       if(!touch) return;
-      if(broad(e)) touch.ignore=true;
+      if(diaryPalm(e)) touch.ignore=true;
       if(type!=='pointermove') held.delete(e.pointerId);
       if(touch.ignore){
         if(type==='pointerup') blocked.add(touch.target);
@@ -1413,15 +1425,21 @@
         penStart();
         return;
       }
-      if(e.pointerType==='touch' && writing && ((diaryPen.penOnly && !canPinchLasso())||penBusy()||broad(e))){
+      if(e.pointerType!=='touch') return;
+      // 정상적으로 펜을 뗀 뒤 새로 닿은 손은 바로 받는다. 기존 접촉은 penStart에서 제외했다.
+      const lasso=diaryPen.tool==='lasso';
+      if(writing && (penBusy(lasso)||diaryPalm(e)||(lasso && diaryPen.penOnly && !canPinchLasso()))){
         reject(e); return;
       }
-      if(e.pointerType!=='touch'||book.classList.contains('zooming')||(diaryGesture&&diaryGesture.kind!=='touch')) return;
+      if(fingers.size>=2 || (book.classList.contains('zooming')&&!panOnly()) || (diaryGesture&&diaryGesture.kind!=='touch')) return;
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
-      if(fingers.size!==2) return;
+      if(fingers.size===1){
+        if(panOnly()){ startPan(); e.preventDefault(); }
+        return;
+      }
       const points=[...fingers.values()], p=diaryFingerPair(...points);
       const pinch=beginPinch(p,e.target,points);
-      if(!pinch && writing && diaryPen.penOnly) return;
+      if(!pinch && lasso && diaryPen.penOnly) return;
       // 두 손가락이 모두 떨어질 때까지 조작 대상을 바꾸지 않는다.
       book.classList.add('zooming');
       start=pinch||zoomPage(p);
@@ -1430,22 +1448,26 @@
     view.addEventListener('pointermove',e=>{
       if(!fingers.has(e.pointerId)) return;
       // 접촉 면적이 뒤늦게 커지면 이미 시작한 손가락 획과 지우개도 취소한다.
-      if(isWriting() && ((diaryPen.penOnly && !canPinchLasso())||broad(e))){
-        resetFingers(); reject(e); return;
+      if(isWriting() && diaryPalm(e)){
+        resetFingers(true); reject(e); return;
       }
       fingers.set(e.pointerId,[e.clientX,e.clientY]);
-      if(!start||fingers.size!==2) return;
-      start.move(diaryFingerPair(...fingers.values()));
+      if(!start) return;
+      start.move(fingers.size===1?{x:e.clientX,y:e.clientY}:diaryFingerPair(...fingers.values()));
       e.preventDefault();
     },true);
     function end(e){
       if(!fingers.delete(e.pointerId)) return;
+      if(e.type==='pointerup' && isWriting() && diaryPalm(e)){
+        resetFingers(true); reject(e); return;
+      }
       start?.finish?.(e.type==='pointerup');
       start=null;
       if(!fingers.size) book.classList.remove('zooming');
+      else if(panOnly() && e.type==='pointerup') startPan();
     }
     for(const type of ['pointerup','pointercancel','lostpointercapture']) view.addEventListener(type,end,true);
-    // 손바닥과 펜을 두 손가락 확대로 처리하지 않는다. 펜 전용 지면의 확대는 CSS로 차단한다.
+    // 브라우저의 페이지 확대와 지면 조작이 겹치지 않게 한다. 펜은 별도 경로로 처리한다.
     for(const type of ['touchstart','touchmove']) view.addEventListener(type,e=>{
       if(!e.cancelable) return;
       if(isWriting()){
@@ -2301,9 +2323,9 @@
       <p>‘복사’와 ‘붙여넣기’를 차례로 누르고 글씨를 놓을 곳을 짚으세요. 다른 날짜에 붙이려면 복사 후 화살표로 돌아가 날짜를 바꾸세요. ‘삭제’는 선택한 획만 지웁니다. 붙여넣기와 삭제는 각각 한 번에 취소할 수 있습니다.</p>
       <p>펜이나 형광펜을 한 번 더 눌러 색과 굵기를 바꾸세요. ‘직접 선택’으로 원하는 색을 고른 뒤 ‘색상 저장’을 누르면 두 도구에서 함께 쓸 수 있습니다. 저장한 색을 누르고 ‘저장 해제’를 누르면 목록에서 빠집니다.</p>
       <p>펜은 작은 글씨의 떨림을 자동으로 줄입니다. ‘펜 필압에 따라 굵기 조절’을 켜면 필압을 지원하는 펜은 힘을 줄수록 선이 굵어집니다.</p>
-      <p>iPad에서는 ‘펜 전용’이 기본입니다. 펜, 형광펜, 지우개를 쓸 때 지면에 닿는 손을 무시합니다. ‘손가락으로도 필기’를 켜면 ‘펜 전용’이 꺼집니다.</p>
+      <p>iPad의 기본 설정은 ‘펜 전용’입니다. 펜을 떼고 한 손가락으로 지면을 옮기세요. ‘손가락으로도 필기’를 선택하면 한 손가락으로 쓰거나 지울 수 있습니다. 두 방식 모두 두 손가락으로 지면을 확대하거나 옮길 수 있습니다.</p>
       <p>스티커나 ‘내 사진 추가’를 고른 뒤 붙일 곳을 누르세요. 선택 도구에서 한 손가락으로 옮기고, 두 손가락으로 벌리거나 오므려 크기를 바꾸세요. 손가락을 비틀면 스티커가 회전합니다.</p>
-      <p>‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 방식을 고르고 슬라이더로 크기를 조절한 뒤 ‘완료’를 누르세요. 손가락으로 지우려면 ‘펜 전용’을 끄세요.</p>
+      <p>‘획 지우기’는 닿은 획이나 스티커를 지웁니다. ‘일부 지우기’는 지나간 부분의 필기만 지웁니다. 방식을 고르고 슬라이더로 크기를 조절한 뒤 ‘완료’를 누르세요.</p>
       <p>‘필기 한 번에 지우기’에서 왼쪽 페이지(일정), 오른쪽 페이지(목표와 메모), 전체 중 하나를 고르세요. 선택한 범위의 펜과 형광펜 자국만 지웁니다. 같은 화면에서 ‘실행 취소’를 한 번 누르면 복원됩니다.</p>
       <p>필기하거나 지울 때는 글자 선택과 메모 입력이 잠깁니다. 선택 도구로 돌아오면 일정과 목표를 편집하거나 메모를 입력할 수 있습니다.</p>
       <p>빈 곳에서 두 손가락을 벌려 지면을 확대하고 함께 움직여 옮기세요. 배율을 누르면 원래 크기로 돌아옵니다.</p>
@@ -2333,7 +2355,7 @@
     const current=()=>book.isConnected && page===diaryPage && key===diaryOwner()+':'+book.dataset.period;
     const svgNS='http://www.w3.org/2000/svg';
     const nodes=new Map();
-    const {penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch,()=>diaryPen.tool==='lasso'&&!!lasso&&!pasting);
+    const {penStart,penEnd,allowTouch}=mountDiaryZoom(book,scroll,beginPinch,cancelTouch,()=>!!lasso&&!pasting);
     // 월간 달력과 오른쪽 노트의 폭이 달라도 스티커가 길쭉하게 늘어나지 않게 한다.
     function positionSticker(node,item){
       const rect=layers[item.side].getBoundingClientRect();
@@ -2536,7 +2558,6 @@
       const popup=toolPopup(tool,lasso?palette:palette+`
         ${marker?'<div class="diary-marker-preview"><i></i></div>':'<svg class="diary-pen-preview" viewBox="0 0 120 42" aria-label="필기 미리보기"><path/></svg>'}
         <label class="diary-width">${marker?'형광펜':'펜'} 굵기<input data-width type="range" min="${marker?4:1}" max="${marker?32:10}" step="${marker ? .5 : .1}" value="${diaryPen[widthKey]}" aria-label="${marker?'형광펜':'펜'} 굵기"><output></output></label>
-        <label><input type="checkbox" data-finger ${diaryPen.finger?'checked':''}> 손가락으로도 필기</label>
         ${marker?'':`<label><input type="checkbox" data-pressure ${diaryPen.pressure?'checked':''}> 펜 필압에 따라 굵기 조절</label>`}
         ${palmOption()}`,'diary-palette diary-pen-options');
       const sample=marker||lasso?null:diaryPenSample(lastPen);
@@ -2622,24 +2643,18 @@
       update();
     }
     function palmOption(){
-      return `<label class="diary-palm"><input type="checkbox" data-pen-only ${diaryPen.penOnly?'checked':''}> 펜 전용</label>
-        <small>켜면 필기와 지우기 중 손 터치를 차단합니다. 두 손가락 확대는 선택 도구에서 사용하세요.</small>`;
+      return `<div class="diary-palm" role="radiogroup" aria-label="필기 방식">
+          <label><input type="radio" name="diaryInput" data-pen-only ${diaryPen.penOnly?'checked':''}> 펜 전용</label>
+          <label><input type="radio" name="diaryInput" data-finger ${diaryPen.penOnly?'':'checked'}> 손가락으로도 필기</label>
+        </div>
+        <small>펜 전용에서는 한 손가락으로 지면을 옮깁니다. 두 방식 모두 두 손가락으로 확대하거나 축소할 수 있습니다.</small>`;
     }
     function bindPalmOption(popup){
-      const lock=popup.querySelector('[data-pen-only]'), finger=popup.querySelector('[data-finger]');
-      const update=()=>{
-        diaryPen.penOnly=lock.checked;
-        if(lock.checked) diaryPen.finger=false;
-        if(finger) finger.checked=diaryPen.finger;
-        savePenSetting('penOnly',lock.checked?'1':'0');
+      popup.querySelector('.diary-palm').onchange=()=>{
+        diaryPen.penOnly=popup.querySelector('[data-pen-only]').checked;
+        savePenSetting('penOnly',diaryPen.penOnly?'1':'0');
         allowTouch();
         renderTools();
-      };
-      lock.onchange=update;
-      if(finger) finger.onchange=()=>{
-        diaryPen.finger=finger.checked;
-        if(finger.checked) lock.checked=false;
-        update();
       };
     }
     function showSticker(id,kind){
@@ -3008,7 +3023,7 @@
       const penEraser=e.pointerType==='pen' && e.button===5;
       if(!current() || !page.ready || book.classList.contains('zooming') || (e.button!==0&&!penEraser)) return;
       const tool=penEraser?'eraser':diaryPen.tool;
-      if(e.pointerType==='touch' && ((diaryPen.penOnly && tool==='lasso') || (!diaryPen.finger && isInkTool(tool)))) return;
+      if(e.pointerType==='touch' && diaryPen.penOnly && isWriting(tool)) return;
       const layer=layers[side], rect=layer.getBoundingClientRect();
       if(!rect.width||!rect.height) return;
       const prior=diaryGesture;
@@ -3321,7 +3336,7 @@
         if(t.touchType!=='stylus'||!layers[side].contains(t.target)) continue;
         // iPad가 연속 필기를 탭이나 손글씨 입력으로 가져가지 않게 한다. 손과 함께 시작할 때는 이동부터 막는다.
         if(e.cancelable && e.type!=='touchcancel' && (e.type!=='touchstart'||e.touches.length===1)) e.preventDefault();
-        if(!diaryPen.penOnly) return;
+        if(!tabletPen && !diaryPen.penOnly) return;
         if(t.identifier===endedStylus){
           if(e.type==='touchmove') continue;
           endedStylus=null;
@@ -3414,7 +3429,7 @@
     }
     function finishGesture(g,done){
       if(g.endTimer!=null) clearTimeout(g.endTimer);
-      if(g.kind==='pen' && g.interrupt) penEnd();
+      if(g.kind==='pen' && g.interrupt) penEnd(done);
       diaryGesture=null;
       ring.hidden=true;
       if(page.incoming) queueMicrotask(receivePending);
@@ -3423,7 +3438,7 @@
         if(g.frame!=null) cancelAnimationFrame(g.frame);
         g.draft.remove();
         // 한글의 점이나 짧은 획은 첫 이동 전에 취소되기도 한다. 펜 접촉 근거가 있는 점만 남긴다.
-        const penDot=diaryPen.penOnly && (g.contact||g.stylus!=null);
+        const penDot=(tabletPen||diaryPen.penOnly) && (g.contact||g.stylus!=null);
         if(done||(g.kind==='pen'&&(g.item.points.length>1||penDot))){
           if(!g.item.marker) lastPen=g.item;
           commit([{id:g.id,after:g.item}]);

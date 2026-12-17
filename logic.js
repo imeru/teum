@@ -527,6 +527,11 @@ function diaryTransformedStroke(stroke,{a,b,c,d,e,f,scale}){
     points:stroke.points.map(([x,y])=>[clamp(a*x+c*y+e,724),clamp(b*x+d*y+f,912)])
   };
 }
+// 손끝을 눌러 둥글게 넓어진 접촉은 허용하되 손날처럼 길거나 매우 큰 접촉은 거른다.
+function diaryPalm({width=0,height=0}){
+  const long=Math.max(width,height);
+  return long>=64 || (long>=40 && long>2*Math.min(width,height));
+}
 // 좌우 지면의 가로세로 비율이 달라도 손가락 사이의 거리와 각도는 화면 좌표로 계산한다.
 function diaryFingerPair([x1,y1],[x2,y2]){
   return {x:(x1+x2)/2,y:(y1+y2)/2,distance:Math.max(1,Math.hypot(x2-x1,y2-y1)),angle:Math.atan2(y2-y1,x2-x1)};
